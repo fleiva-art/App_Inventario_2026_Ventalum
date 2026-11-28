@@ -109,10 +109,13 @@ Resultado almacén+material:
 
 | Rol | Puede |
 |---|---|
-| CAPTURISTA | Escanear y cargar cantidades de sus almacenes |
-| LIDER | Lo anterior, más ver pendientes, pedir reconteo y justificar |
-| GERENTE | Ver dashboard y aprobar o rechazar |
+| OPERARIO | Escanear y cargar cantidades de sus almacenes |
+| LIDER | Lo anterior, más reconteos, justificar, corregir conteos, imprimir y dashboard de sus almacenes (sin $) |
+| GERENTE | Dashboard con $ y aprobar o rechazar artículo por artículo (cuando Config habilita aprobaciones) |
 | ANALISTA | Todo, incluida la preparación y la exportación a SAP |
+
+Las tolerancias se pueden cambiar por artículo en la pestaña Excepciones.
+Los marbetes se pre-imprimen solo para artículos A y B. Si se acaban los marbetes en blanco, la app crea uno nuevo y se escribe su número en un marbete de papel.
 
 Acceso con legajo y PIN, para que funcione en celulares personales sin cuenta de Google de la empresa.
 

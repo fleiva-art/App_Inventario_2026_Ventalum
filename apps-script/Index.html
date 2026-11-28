@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<style>
+  :root { --azul:#1F3864; --azul2:#2E5597; --gris:#f2f4f7; --borde:#d0d5dd; --texto:#1d2939; --suave:#667085;
+          --ok:#12805c; --okf:#e3f6ee; --mal:#c0362c; --malf:#fdecea; --aviso:#b25e09; --avisof:#fff4e0; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:Arial, Helvetica, sans-serif; color:var(--texto); background:var(--gris); font-size:16px; }
+  header { background:var(--azul); color:#fff; padding:12px 16px; display:flex; align-items:center; gap:12px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  header button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.5); }
+  nav { display:flex; gap:6px; padding:8px 12px; background:#fff; border-bottom:1px solid var(--borde); overflow-x:auto; }
+  nav button { background:#fff; color:var(--azul); border:1px solid var(--borde); white-space:nowrap; }
+  nav button.activo { background:var(--azul); color:#fff; border-color:var(--azul); }
+  main { padding:12px 16px 80px; max-width:1100px; margin:0 auto; }
+  button { font:inherit; font-size:15px; padding:10px 14px; border-radius:8px; border:none; background:var(--azul); color:#fff; cursor:pointer; }
+  button.sec { background:#fff; color:var(--azul); border:1px solid var(--azul); }
+  button.peligro { background:var(--mal); }
+  button.ok { background:var(--ok); }
+  button.grande { width:100%; padding:16px; font-size:18px; margin:6px 0; }
+  button:disabled { opacity:.5; }
+  input, select, textarea { font:inherit; width:100%; padding:12px; border:1px solid var(--borde); border-radius:8px; background:#fff; }
+  input.cantidad { font-size:32px; text-align:center; padding:14px; }
+  label { display:block; font-size:14px; color:var(--suave); margin:12px 0 4px; }
+  .tarjeta { background:#fff; border:1px solid var(--borde); border-radius:10px; padding:14px; margin:10px 0; }
+  .fila { display:flex; gap:8px; align-items:center; }
+  .fila > * { flex:1; }
+  .item { background:#fff; border:1px solid var(--borde); border-left:5px solid var(--borde); border-radius:8px; padding:10px 12px; margin:8px 0; cursor:pointer; }
+  .item.RECONTAR { border-left-color:var(--mal); }
+  .item.PENDIENTE { border-left-color:var(--azul2); }
+  .item.CONTADO { border-left-color:var(--ok); opacity:.75; }
+  .item.LIBRE { border-left-color:var(--borde); }
+  .item .t { font-weight:bold; }
+  .item .s { color:var(--suave); font-size:14px; margin-top:2px; }
+  .chip { display:inline-block; font-size:12px; padding:2px 8px; border-radius:10px; background:var(--gris); margin-right:4px; font-weight:bold; }
+  .chip.A { background:#fde2e1; color:#9b1c1c; } .chip.B { background:#fff1d6; color:#8a4b00; } .chip.C { background:#e6ecf5; color:#344054; }
+  .chip.RECONTAR, .chip.RECHAZADO, .chip.JUSTIFICAR { background:var(--malf); color:var(--mal); }
+  .chip.CONTADO, .chip.OK, .chip.APROBADO { background:var(--okf); color:var(--ok); }
+  .chip.PENDIENTE, .chip.JUSTIFICADO, .chip.EN\ CONTEO { background:#e6ecf5; color:var(--azul2); }
+  .msg { padding:12px 14px; border-radius:8px; margin:10px 0; }
+  .msg.ok { background:var(--okf); color:var(--ok); } .msg.mal { background:var(--malf); color:var(--mal); } .msg.aviso { background:var(--avisof); color:var(--aviso); }
+  .barra { height:10px; background:#e4e7ec; border-radius:6px; overflow:hidden; }
+  .barra > div { height:100%; background:var(--ok); }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .kpi { background:#fff; border:1px solid var(--borde); border-radius:10px; padding:12px; }
+  .kpi .v { font-size:26px; font-weight:bold; color:var(--azul); }
+  .kpi .l { font-size:13px; color:var(--suave); }
+  table { width:100%; border-collapse:collapse; background:#fff; font-size:14px; }
+  th, td { padding:8px; border-bottom:1px solid var(--borde); text-align:left; vertical-align:top; }
+  th { background:var(--gris); font-size:13px; color:var(--suave); }
+  td.n, th.n { text-align:right; white-space:nowrap; }
+  .tabla { overflow-x:auto; border:1px solid var(--borde); border-radius:10px; }
+  #lector { width:100%; max-width:480px; margin:0 auto; }
+  .oculto { display:none !important; }
+  .cargando { position:fixed; inset:0; background:rgba(255,255,255,.6); display:flex; align-items:center; justify-content:center; z-index:50; font-weight:bold; color:var(--azul); }
+  .negativo { color:var(--mal); } .positivo { color:var(--ok); }
+  h2 { font-size:19px; margin:16px 0 6px; } h3 { font-size:16px; margin:14px 0 6px; }
+  .sub { color:var(--suave); font-size:14px; }
+  /* Impresión de marbetes: A4, 2 columnas x 4 filas, línea de corte punteada */
+  #hojas { display:none; }
+  @media print {
+    @page { size:A4; margin:6mm; }
+    body { background:#fff; }
+    header, nav, main, .cargando { display:none !important; }
+    #hojas { display:block; }
+    .hoja { width:198mm; height:285mm; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:repeat(4,1fr); page-break-after:always; }
+    .hoja:last-child { page-break-after:auto; }
+    .marb { border:1px dashed #888; padding:3mm; font-size:9.5pt; display:flex; flex-direction:column; gap:1mm; overflow:hidden; }
+    .marb .cab { display:flex; justify-content:space-between; font-weight:bold; border-bottom:1px solid #000; padding-bottom:1mm; }
+    .marb .cuerpo { display:flex; gap:3mm; }
+    .marb .qr { width:26mm; height:26mm; flex:none; }
+    .marb .qr img, .marb .qr canvas { width:26mm !important; height:26mm !important; }
+    .marb .datos div { margin-bottom:.6mm; }
+    .marb .linea { border-bottom:1px solid #000; height:7mm; display:flex; align-items:flex-end; }
+    .marb .grande { font-size:12pt; font-weight:bold; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="titulo">Inventario Ventalum</h1>
+  <button id="btnSalir" class="oculto" onclick="salir()">Salir</button>
+</header>
+<nav id="menu" class="oculto"></nav>
+<main id="vista"></main>
+<div id="hojas"></div>
+<div id="cargando" class="cargando oculto">Cargando…</div>
+<div id="lectorArchivo" class="oculto"></div>
+
+<script>
+var S = { token:null, usuario:null, almacenes:[], motivos:[], almacen:null, lista:[], scanner:null, timer:null };
+
+function guardar(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+function leer(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function borrar(k) { try { localStorage.removeItem(k); } catch (e) {} }
+function $(id) { return document.getElementById(id); }
+function esc(t) { return String(t === null || t === undefined ? '' : t).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+function n(v, d) { return Number(v || 0).toLocaleString('es-AR', { maximumFractionDigits: d === undefined ? 3 : d }); }
+function pesos(v) { return '$ ' + Number(v || 0).toLocaleString('es-AR', { maximumFractionDigits: 0 }); }
+function pct(v) { return (Number(v || 0) * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + '%'; }
+
+function api(fn) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  $('cargando').classList.remove('oculto');
+  return new Promise(function (ok, mal) {
+    google.script.run.withSuccessHandler(function (r) { $('cargando').classList.add('oculto'); ok(r); })
+      .withFailureHandler(function (e) {
+        $('cargando').classList.add('oculto');
+        var m = (e && e.message) || String(e);
+        if (m.indexOf('SESION_VENCIDA') >= 0) { salir(); alert('La sesión venció. Ingresá de nuevo.'); return; }
+        mal(new Error(m));
+      })[fn].apply(null, args);
+  });
+}
+function error(e) { alert(e.message || e); }
+
+/* ---------- Ingreso ---------- */
+function pantallaLogin() {
+  $('menu').classList.add('oculto'); $('btnSalir').classList.add('oculto');
+  $('titulo').textContent = 'Inventario Ventalum';
+  $('vista').innerHTML =
+    '<div class="tarjeta" style="max-width:420px;margin:30px auto">' +
+    '<h2>Ingresar</h2><label>Legajo</label><input id="legajo" inputmode="numeric" autocomplete="username">' +
+    '<label>PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="current-password">' +
+    '<button class="grande" onclick="ingresar()" style="margin-top:16px">Ingresar</button></div>';
+  $('pin').addEventListener('keydown', function (e) { if (e.key === 'Enter') ingresar(); });
+}
+function ingresar() {
+  api('apiLogin', $('legajo').value, $('pin').value).then(function (r) {
+    S.token = r.token; guardar('inv_token', r.token); iniciar();
+  }).catch(error);
+}
+function salir() { detenerLector(); S.token = null; borrar('inv_token'); if (S.timer) clearInterval(S.timer); pantallaLogin(); }
+
+function iniciar() {
+  api('apiInicio', S.token).then(function (r) {
+    S.usuario = r.usuario; S.almacenes = r.almacenes; S.motivos = r.motivos; S.aprobacionesHabilitadas = r.aprobacionesHabilitadas;
+    $('btnSalir').classList.remove('oculto');
+    $('titulo').textContent = r.usuario.nombre + ' · ' + r.usuario.rol;
+    var p = r.usuario.permisos, b = [];
+    if (p.indexOf('contar') >= 0) b.push(['contar', 'Contar']);
+    if (p.indexOf('pendientes') >= 0) b.push(['pendientes', 'Reconteos y justificar']);
+    if (p.indexOf('dashboard') >= 0) b.push(['dashboard', 'Dashboard']);
+    if (p.indexOf('aprobar') >= 0) b.push(['aprobar', 'Aprobar diferencias']);
+    if (p.indexOf('imprimir') >= 0) b.push(['imprimir', 'Imprimir marbetes']);
+    $('menu').innerHTML = b.map(function (x) { return '<button data-v="' + x[0] + '" onclick="ir(\'' + x[0] + '\')">' + x[1] + '</button>'; }).join('');
+    $('menu').classList.toggle('oculto', b.length < 2);
+    ir(b[0][0]);
+  }).catch(function (e) { salir(); error(e); });
+}
+function ir(v) {
+  detenerLector(); if (S.timer) { clearInterval(S.timer); S.timer = null; }
+  Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.classList.toggle('activo', b.getAttribute('data-v') === v); });
+  ({ contar: pantallaAlmacenes, pendientes: pantallaPendientes, dashboard: pantallaDashboard, aprobar: pantallaAprobar, imprimir: pantallaImprimir })[v]();
+}
+function selectorAlmacen(id, alCambiar) {
+  return '<select id="' + id + '" onchange="' + alCambiar + '">' + S.almacenes.map(function (a) {
+    return '<option value="' + a.codigo + '"' + (a.codigo === S.almacen ? ' selected' : '') + '>' + a.codigo + (a.descripcion ? ' · ' + esc(a.descripcion) : '') + '</option>';
+  }).join('') + '</select>';
+}
+
+/* ---------- Contar ---------- */
+function pantallaAlmacenes() {
+  $('vista').innerHTML = '<h2>Elegí el almacén</h2>' + S.almacenes.map(function (a) {
+    var p = a.total ? a.contados / a.total : 0;
+    return '<div class="item" onclick="abrirAlmacen(\'' + a.codigo + '\')"><div class="t">' + a.codigo + ' <span class="sub">' + esc(a.descripcion) + '</span></div>' +
+      '<div class="s">' + a.contados + ' de ' + a.total + ' marbetes' + (a.recontar ? ' · <b class="negativo">' + a.recontar + ' para recontar</b>' : '') + '</div>' +
+      '<div class="barra" style="margin-top:6px"><div style="width:' + Math.round(p * 100) + '%"></div></div></div>';
+  }).join('');
+}
+function abrirAlmacen(codigo) {
+  S.almacen = codigo;
+  api('apiListaAlmacen', S.token, codigo).then(function (lista) { S.lista = lista; pantallaLista(); }).catch(error);
+}
+function pantallaLista(filtro) {
+  filtro = filtro || 'pend';
+  var l = S.lista.filter(function (m) {
+    if (filtro === 'pend') return m.estadoMarbete === 'PENDIENTE' || m.estadoMarbete === 'RECONTAR';
+    if (filtro === 'cont') return m.estadoMarbete === 'CONTADO';
+    if (filtro === 'blanco') return m.estadoMarbete === 'LIBRE';
+    return true;
+  });
+  var cuenta = function (e) { return S.lista.filter(function (m) { return m.estadoMarbete === e; }).length; };
+  $('vista').innerHTML =
+    '<div class="fila"><button class="sec" style="flex:none" onclick="ir(\'contar\')">‹ Almacenes</button><h2 style="margin:0">' + S.almacen + '</h2></div>' +
+    '<button class="grande" onclick="abrirLector()">Escanear QR</button>' +
+    '<div class="fila"><input id="nroManual" inputmode="numeric" placeholder="N° de marbete"><button style="flex:none" onclick="abrirMarbete($(\'nroManual\').value)">Abrir</button></div>' +
+    '<div class="fila" style="margin-top:10px;flex-wrap:wrap">' +
+    '<button class="' + (filtro === 'pend' ? '' : 'sec') + '" onclick="pantallaLista(\'pend\')">Por contar (' + (cuenta('PENDIENTE') + cuenta('RECONTAR')) + ')</button>' +
+    '<button class="' + (filtro === 'cont' ? '' : 'sec') + '" onclick="pantallaLista(\'cont\')">Contados (' + cuenta('CONTADO') + ')</button>' +
+    '<button class="' + (filtro === 'blanco' ? '' : 'sec') + '" onclick="pantallaLista(\'blanco\')">En blanco (' + cuenta('LIBRE') + ')</button>' +
+    '<button class="sec" onclick="nuevoBlanco()">+ Marbete nuevo</button></div>' +
+    '<p class="sub">Orden de conteo: primero los que hay que recontar, después por importancia.</p>' +
+    l.slice(0, 300).map(function (m) {
+      return '<div class="item ' + m.estadoMarbete + '" onclick="abrirMarbete(\'' + m.numero + '\')">' +
+        '<div class="t">' + (m.material ? esc(m.material) + ' · ' + esc(m.descripcion) : 'Marbete en blanco') + '</div>' +
+        '<div class="s">N° ' + m.numero + (m.lote ? ' · Lote ' + esc(m.lote) : '') + (m.umb ? ' · ' + esc(m.umb) : '') +
+        (m.estado && m.estado !== 'Libre' ? ' · ' + m.estado : '') + '</div>' +
+        '<div style="margin-top:4px">' + (m.clase ? '<span class="chip ' + m.clase + '">' + m.clase + '</span>' : '') +
+        '<span class="chip ' + m.estadoMarbete + '">' + m.estadoMarbete + '</span></div></div>';
+    }).join('') + (l.length > 300 ? '<p class="sub">Se muestran 300 de ' + l.length + '. Usá el número o el QR.</p>' : '');
+}
+
+function nuevoBlanco() {
+  if (!confirm('Crear un marbete en blanco nuevo para ' + S.almacen + '? Vas a escribir el número en un marbete de papel.')) return;
+  api('apiNuevoBlanco', S.token, S.almacen).then(function (nro) { alert('Marbete nuevo N° ' + nro + '. Escribilo en el marbete de papel.'); abrirMarbete(nro); }).catch(error);
+}
+
+/* Lector de QR: cámara en vivo y, si el navegador no lo permite, foto del QR. */
+function abrirLector(alLeer) {
+  alLeer = alLeer || leidoQR;
+  $('vista').innerHTML =
+    '<div class="fila"><button class="sec" style="flex:none" onclick="detenerLector();pantallaLista()">‹ Volver</button><h2 style="margin:0">Escanear</h2></div>' +
+    '<div id="lector" class="tarjeta"></div>' +
+    '<p class="sub">Si la cámara no abre, sacá una foto del QR:</p>' +
+    '<input type="file" accept="image/*" capture="environment" id="fotoQR">';
+  $('fotoQR').addEventListener('change', function (e) {
+    var f = e.target.files[0]; if (!f) return;
+    var lf = new Html5Qrcode('lectorArchivo');
+    lf.scanFile(f, false).then(function (t) { detenerLector(); alLeer(t); }).catch(function () { alert('No se pudo leer el QR de la foto. Probá más cerca y con luz.'); });
+  });
+  try {
+    S.scanner = new Html5Qrcode('lector');
+    S.scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 240 }, function (t) { detenerLector(); alLeer(t); }, function () {})
+      .catch(function () { $('lector').innerHTML = '<p class="sub">No se pudo abrir la cámara en vivo. Usá la opción de foto.</p>'; S.scanner = null; });
+  } catch (e) { $('lector').innerHTML = '<p class="sub">Cámara no disponible. Usá la opción de foto.</p>'; }
+}
+function detenerLector() {
+  if (S.scanner) { var s = S.scanner; S.scanner = null; try { s.stop().then(function () { s.clear(); }).catch(function () {}); } catch (e) {} }
+}
+function interpretar(t) {
+  t = String(t || '').trim();
+  var m = t.match(/^MB\|(\d+)$/i); if (m) return { tipo: 'MARBETE', numero: m[1] };
+  if (/^\d{5,8}$/.test(t)) return { tipo: 'MARBETE', numero: t };
+  var p = t.split(',');
+  if (p.length >= 3 && p[0].trim()) return { tipo: 'ETIQUETA', material: p[0].trim().toUpperCase(), lote: p[2].trim().toUpperCase() };
+  return { tipo: 'DESCONOCIDO', texto: t };
+}
+function leidoQR(t) {
+  var q = interpretar(t);
+  if (q.tipo === 'MARBETE') return abrirMarbete(q.numero);
+  if (q.tipo === 'ETIQUETA') {
+    var m = S.lista.filter(function (x) { return x.material === q.material && x.lote === q.lote && x.estadoMarbete !== 'LIBRE'; })[0]
+         || S.lista.filter(function (x) { return x.material === q.material && x.estadoMarbete !== 'LIBRE'; })[0];
+    if (m) {
+      if (confirm('Etiqueta de ' + q.material + ' lote ' + q.lote + '. ¿Abrir el marbete N° ' + m.numero + (m.lote !== q.lote ? ' (lote ' + m.lote + ')' : '') + '?')) return abrirMarbete(m.numero);
+    }
+    var libre = S.lista.filter(function (x) { return x.estadoMarbete === 'LIBRE'; })[0];
+    if (!libre) {
+      if (!confirm(q.material + ' lote ' + q.lote + ' no está en el listado y no quedan marbetes en blanco impresos. ¿Crear uno nuevo? Vas a tener que escribir el número en un marbete de papel.')) return pantallaLista();
+      return api('apiNuevoBlanco', S.token, S.almacen).then(function (nro) { alert('Marbete nuevo N° ' + nro + '. Escribilo en el marbete de papel.'); abrirMarbete(nro, { material: q.material, lote: q.lote }); }).catch(error);
+    }
+    if (confirm(q.material + ' lote ' + q.lote + ' no está en el listado. ¿Usar el marbete en blanco N° ' + libre.numero + '? Escribí ese número en el marbete físico.')) {
+      return abrirMarbete(libre.numero, { material: q.material, lote: q.lote });
+    }
+    return pantallaLista();
+  }
+  alert('QR no reconocido: ' + q.texto); pantallaLista();
+}
+
+/* Carga de cantidad */
+function abrirMarbete(numero, previo) {
+  numero = String(numero || '').trim(); if (!numero) return;
+  api('apiMarbete', S.token, numero).then(function (m) { S.marbete = m; pantallaCarga(previo || {}); }).catch(error);
+}
+function pantallaCarga(previo) {
+  var m = S.marbete, blanco = !m.material, lider = S.usuario.rol !== 'OPERARIO';
+  $('vista').innerHTML =
+    '<div class="fila"><button class="sec" style="flex:none" onclick="abrirAlmacen(S.almacen || \'' + m.almacen + '\')">‹ Lista</button><h2 style="margin:0">Marbete N° ' + m.numero + '</h2></div>' +
+    (m.esReconteo ? '<div class="msg mal"><b>RECONTEO (ronda ' + m.ronda + ')</b>: lo tiene que contar otra pareja.</div>' : '') +
+    (m.yaContado ? '<div class="msg aviso">Este marbete ya está contado en esta ronda.' + (lider ? ' Podés corregirlo.' : '') + '</div>' : '') +
+    '<div class="tarjeta">' +
+    (blanco ?
+      '<b>Marbete en blanco · ' + m.almacen + '</b>' +
+      '<label>Material</label><div class="fila"><input id="mat" value="' + esc(previo.material || '') + '" placeholder="Código o descripción" oninput="buscarMat(this.value)"><button class="sec" style="flex:none" onclick="escanearEtiqueta()">QR</button></div>' +
+      '<div id="sugerencias"></div>' +
+      '<label>Lote</label><input id="lote" value="' + esc(previo.lote || '') + '">' +
+      '<label>Estado del stock</label><select id="est"><option>Libre</option><option>Calidad</option><option>Bloqueado</option></select>'
+      :
+      '<div class="t" style="font-size:18px"><b>' + esc(m.material) + '</b></div><div>' + esc(m.descripcion) + '</div>' +
+      '<div class="sub" style="margin-top:6px">Almacén ' + m.almacen + (m.lote ? ' · Lote ' + esc(m.lote) : '') + ' · ' + esc(m.umb) +
+      (m.estado !== 'Libre' ? ' · <b>' + m.estado + '</b>' : '') + (m.clase ? ' · <span class="chip ' + m.clase + '">' + m.clase + '</span>' : '') + '</div>') +
+    '</div>' +
+    '<label>Cantidad contada' + (m.umb ? ' (' + esc(m.umb) + ')' : '') + '</label>' +
+    '<input id="cant" class="cantidad" type="number" inputmode="decimal" step="any" min="0">' +
+    '<label>Pareja que contó (legajos)</label><input id="pareja" value="' + esc(leer('inv_pareja') || '') + '" placeholder="Ej: 523 y 983">' +
+    '<label>Observación (opcional)</label><input id="obs">' +
+    '<label>Foto del marbete escrito a mano (opcional)</label><input type="file" accept="image/*" capture="environment" id="fotoMarb">' +
+    (lider && m.yaContado ? '<label><input type="checkbox" id="corregir" style="width:auto"> Corregir el conteo de esta ronda</label>' : '') +
+    '<button class="grande ok" onclick="guardarConteo(true)">Guardar y escanear el siguiente</button>' +
+    '<button class="grande sec" onclick="guardarConteo(false)">Guardar</button>' +
+    '<div id="resultado"></div>';
+  setTimeout(function () { var c = $('cant'); if (c && !blanco) c.focus(); }, 200);
+}
+var tBusca;
+function buscarMat(t) {
+  clearTimeout(tBusca);
+  tBusca = setTimeout(function () {
+    if (t.length < 3) { $('sugerencias').innerHTML = ''; return; }
+    google.script.run.withSuccessHandler(function (l) {
+      $('sugerencias').innerHTML = l.map(function (x) {
+        return '<div class="item" onclick="$(\'mat\').value=\'' + esc(x.material) + '\';$(\'sugerencias\').innerHTML=\'\'"><div class="t">' + esc(x.material) + '</div><div class="s">' + esc(x.descripcion) + ' · ' + esc(x.umb) + '</div></div>';
+      }).join('');
+    }).apiBuscarMaterial(S.token, t);
+  }, 350);
+}
+function escanearEtiqueta() {
+  var guardado = { cant: $('cant').value, pareja: $('pareja').value };
+  abrirLector(function (t) {
+    var q = interpretar(t);
+    pantallaCarga(q.tipo === 'ETIQUETA' ? { material: q.material, lote: q.lote } : {});
+    $('cant').value = guardado.cant; $('pareja').value = guardado.pareja;
+    if (q.tipo !== 'ETIQUETA') alert('Ese QR no es una etiqueta de material.');
+  });
+}
+function comprimir(file) {
+  return new Promise(function (ok) {
+    if (!file) return ok(null);
+    var img = new Image(), fr = new FileReader();
+    fr.onload = function () { img.src = fr.result; };
+    img.onload = function () {
+      var max = 1280, w = img.width, h = img.height, k = Math.min(1, max / Math.max(w, h));
+      var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      ok({ base64: c.toDataURL('image/jpeg', 0.7).split(',')[1], tipo: 'image/jpeg' });
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function guardarConteo(seguir) {
+  var m = S.marbete, cant = $('cant').value;
+  if (cant === '') { alert('Ingresá la cantidad. Si no hay material, poné 0.'); return; }
+  var datos = { numero: m.numero, cantidad: cant.replace(',', '.'), contadores: $('pareja').value, observacion: $('obs').value,
+    origen: 'APP', corregir: $('corregir') ? $('corregir').checked : false };
+  if (!m.material) {
+    datos.material = $('mat').value.trim(); datos.lote = $('lote').value.trim(); datos.estado = $('est').value;
+    if (!datos.material) { alert('Indicá el material del marbete en blanco.'); return; }
+  }
+  guardar('inv_pareja', $('pareja').value);
+  var f = $('fotoMarb').files[0];
+  comprimir(f).then(function (foto) {
+    return foto ? api('apiSubirFoto', S.token, foto, m.almacen, datos.material || m.material) : '';
+  }).then(function (url) {
+    datos.foto = url || '';
+    return api('apiRegistrarConteo', S.token, datos);
+  }).then(function (r) {
+    if (r.estado === 'YA_CONTADO') { $('resultado').innerHTML = '<div class="msg aviso">' + esc(r.mensaje) + '</div>'; return; }
+    var malo = r.estado === 'RECONTAR';
+    var txt = esc(r.mensaje) + (malo && r.marbetes ? '<br>Marbetes: <b>' + r.marbetes.join(', ') + '</b>' : '');
+    if (malo) { alert('RECONTAR: ' + r.mensaje + (r.marbetes ? '\nMarbetes: ' + r.marbetes.join(', ') : '')); }
+    api('apiListaAlmacen', S.token, m.almacen).then(function (l) {
+      S.lista = l; S.almacen = m.almacen;
+      if (seguir && !malo) { abrirLector(); setTimeout(function () { var d = document.createElement('div'); d.className = 'msg ok'; d.innerHTML = 'N° ' + m.numero + ': ' + txt; $('vista').insertBefore(d, $('vista').children[1]); }, 50); }
+      else { pantallaLista(); var d = document.createElement('div'); d.className = 'msg ' + (malo ? 'mal' : 'ok'); d.innerHTML = 'N° ' + m.numero + ': ' + txt; $('vista').insertBefore(d, $('vista').children[1]); }
+    });
+  }).catch(error);
+}
+
+/* ---------- Líder: reconteos y justificaciones ---------- */
+function pantallaPendientes() {
+  if (!S.almacen) S.almacen = S.almacenes.length ? S.almacenes[0].codigo : null;
+  $('vista').innerHTML = '<h2>Reconteos y justificaciones</h2>' + selectorAlmacen('selAlm', 'S.almacen=this.value;cargarPendientes()') + '<div id="pend"></div>';
+  cargarPendientes();
+}
+function cargarPendientes() {
+  api('apiPendientes', S.token, S.almacen).then(function (r) {
+    S.pend = r;
+    var h = '<h3>Para justificar (' + r.justificar.length + ')</h3>';
+    h += r.justificar.length ? r.justificar.map(function (x, i) {
+      return '<div class="item RECONTAR" onclick="pantallaJustificar(' + i + ')"><div class="t">' + esc(x.material) + ' · ' + esc(x.descripcion) + '</div>' +
+        '<div class="s">SAP ' + n(x.cantidadSap) + ' · Físico ' + n(x.cantidadFisica) + ' · Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + '</b> · ' + pesos(x.diferenciaValor) + '</div></div>';
+    }).join('') : '<p class="sub">Nada para justificar.</p>';
+    h += '<h3>Para recontar con otra pareja (' + r.recontar.length + ')</h3>';
+    h += r.recontar.length ? r.recontar.map(function (x) {
+      return '<div class="item PENDIENTE"><div class="t">' + esc(x.material) + ' · ' + esc(x.descripcion) + ' <span class="chip ' + x.clase + '">' + x.clase + '</span></div>' +
+        '<div class="s">Marbetes: ' + x.marbetes.map(function (m) { return '<a href="#" onclick="event.preventDefault();abrirMarbete(\'' + m.numero + '\')">' + m.numero + '</a>' + (m.lote ? ' (' + esc(m.lote) + ')' : ''); }).join(', ') + '</div></div>';
+    }).join('') : '<p class="sub">Nada para recontar.</p>';
+    h += '<h3>Artículos con marbetes sin contar (' + r.enConteo.length + ')</h3>';
+    h += r.enConteo.map(function (x) {
+      return '<div class="item"><div class="t">' + esc(x.material) + ' · ' + esc(x.descripcion) + '</div><div class="s">Faltan: ' + (x.faltan || []).join(', ') + '</div></div>';
+    }).join('');
+    $('pend').innerHTML = h;
+  }).catch(error);
+}
+function pantallaJustificar(i) {
+  var x = S.pend.justificar[i]; S.justif = x;
+  $('vista').innerHTML =
+    '<div class="fila"><button class="sec" style="flex:none" onclick="pantallaPendientes()">‹ Volver</button><h2 style="margin:0">Justificar</h2></div>' +
+    '<div class="tarjeta"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + '<div class="sub">' + S.almacen + ' · ' + x.estado + '</div>' +
+    '<table style="margin-top:8px"><tr><td>Cantidad SAP</td><td class="n">' + n(x.cantidadSap) + ' ' + esc(x.umb) + '</td></tr>' +
+    '<tr><td>Cantidad física (2 conteos)</td><td class="n">' + n(x.cantidadFisica) + ' ' + esc(x.umb) + '</td></tr>' +
+    '<tr><td>Diferencia</td><td class="n"><b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + '</b></td></tr>' +
+    '<tr><td>Diferencia valorizada</td><td class="n">' + pesos(x.diferenciaValor) + '</td></tr></table></div>' +
+    '<label>Motivo</label><select id="motivo"><option value="">Elegí…</option>' + S.motivos.map(function (m) { return '<option value="' + esc(m.codigo) + '">' + esc(m.codigo + ' · ' + m.texto) + '</option>'; }).join('') + '</select>' +
+    '<label>Detalle: qué pasó y qué se va a corregir</label><textarea id="detalle" rows="4"></textarea>' +
+    '<label>Foto de evidencia (opcional)</label><input type="file" accept="image/*" capture="environment" id="fotoJ">' +
+    '<button class="grande" onclick="enviarJustificacion()">Guardar justificación</button>';
+}
+function enviarJustificacion() {
+  comprimir($('fotoJ').files[0]).then(function (foto) {
+    return api('apiJustificar', S.token, { clave: S.justif.clave, motivo: $('motivo').value, detalle: $('detalle').value, foto: foto });
+  }).then(function () { alert('Justificación guardada.'); pantallaPendientes(); }).catch(error);
+}
+
+/* ---------- Dashboard ---------- */
+function pantallaDashboard() {
+  $('vista').innerHTML = '<div id="dash"><p class="sub">Cargando…</p></div>';
+  cargarDashboard();
+  S.timer = setInterval(function () { google.script.run.withSuccessHandler(dibujarDashboard).apiDashboard(S.token); }, 60000);
+}
+function cargarDashboard() { api('apiDashboard', S.token).then(dibujarDashboard).catch(error); }
+function dibujarDashboard(d) {
+  if (!$('dash')) return;
+  var t = d.totales, e = d.estados;
+  var h = '<div class="fila"><h2 style="margin:0">Avance del inventario</h2><span class="sub" style="text-align:right">Actualizado ' + d.actualizado + ' · <a href="#" onclick="event.preventDefault();cargarDashboard()">actualizar</a></span></div>';
+  h += '<div class="kpis" style="margin-top:10px">' +
+    kpi(pct(t.marbetes ? t.contados / t.marbetes : 0), t.contados + ' de ' + t.marbetes + ' marbetes contados') +
+    kpi(pct(t.aContar ? t.aContados / t.aContar : 0), 'Artículos A con conteo (' + t.aContados + ' de ' + t.aContar + ')') +
+    kpi(e.OK || 0, 'Artículos OK') +
+    kpi((e.RECONTAR || 0), 'Para recontar') +
+    kpi((e.JUSTIFICAR || 0), 'Para justificar') +
+    kpi((e.JUSTIFICADO || 0) + ' / ' + (e.APROBADO || 0), 'Justificados / aprobados') +
+    (d.verMontos ? kpi(pesos(d.totalDiferenciaNeta), 'Diferencia neta') + kpi(pesos(d.totalDiferenciaAbs), 'Diferencia absoluta') : '') +
+    '</div>';
+  h += '<h3>Por almacén</h3><div class="tabla"><table><tr><th>Almacén</th><th>Avance</th><th class="n">Marbetes</th><th class="n">OK</th><th class="n">Recontar</th><th class="n">Justificar</th><th class="n">Justif./Aprob.</th>' + (d.verMontos ? '<th class="n">Diferencia $</th>' : '') + '</tr>' +
+    d.almacenes.map(function (a) {
+      var p = a.marbetes ? a.contados / a.marbetes : 0, es = a.estados;
+      return '<tr><td><b>' + a.almacen + '</b></td><td style="min-width:110px"><div class="barra"><div style="width:' + Math.round(p * 100) + '%"></div></div><span class="sub">' + pct(p) + '</span></td>' +
+        '<td class="n">' + a.contados + '/' + a.marbetes + '</td><td class="n">' + (es.OK || 0) + '</td><td class="n">' + (es.RECONTAR || 0) + '</td><td class="n">' + (es.JUSTIFICAR || 0) + '</td>' +
+        '<td class="n">' + (es.JUSTIFICADO || 0) + '/' + (es.APROBADO || 0) + '</td>' + (d.verMontos ? '<td class="n ' + (a.valorDif < 0 ? 'negativo' : '') + '">' + pesos(a.valorDif) + '</td>' : '') + '</tr>';
+    }).join('') + '</table></div>';
+  h += '<h3>Pareto de diferencias (20 mayores)</h3><div class="tabla"><table><tr><th>Almacén</th><th>Material</th><th>Estado</th><th class="n">Diferencia</th>' + (d.verMontos ? '<th class="n">$</th><th class="n">% acum.</th>' : '') + '</tr>' +
+    d.pareto.map(function (x) {
+      return '<tr><td>' + x.almacen + '</td><td><b>' + esc(x.material) + '</b><br><span class="sub">' + esc(x.descripcion) + '</span></td><td><span class="chip ' + x.estado + '">' + x.estado + '</span></td>' +
+        '<td class="n ' + (x.diferencia < 0 ? 'negativo' : '') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + '</td>' +
+        (d.verMontos ? '<td class="n">' + pesos(x.valor) + '</td><td class="n">' + pct(x.pctAcumulado) + '</td>' : '') + '</tr>';
+    }).join('') + '</table></div>';
+  if (d.motivos.length) {
+    var mot = {}; S.motivos.forEach(function (m) { mot[m.codigo] = m.texto; });
+    h += '<h3>Motivos de diferencia</h3><div class="tabla"><table><tr><th>Motivo</th><th class="n">Artículos</th>' + (d.verMontos ? '<th class="n">$</th>' : '') + '</tr>' +
+      d.motivos.sort(function (a, b) { return b.cantidad - a.cantidad; }).map(function (m) {
+        return '<tr><td>' + esc(m.motivo + ' · ' + (mot[m.motivo] || '')) + '</td><td class="n">' + m.cantidad + '</td>' + (d.verMontos ? '<td class="n">' + pesos(m.valor) + '</td>' : '') + '</tr>';
+      }).join('') + '</table></div>';
+  }
+  $('dash').innerHTML = h;
+}
+function kpi(v, l) { return '<div class="kpi"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>'; }
+
+/* ---------- Gerencia: aprobar ---------- */
+function pantallaAprobar() {
+  api('apiAprobaciones', S.token).then(function (r) {
+    S.aprob = r.lista;
+    var almacenes = Array.from(new Set(r.lista.map(function (x) { return x.almacen; }))).sort();
+    var h = '<h2>Aprobar diferencias</h2>';
+    if (!r.habilitadas) h += '<div class="msg aviso">Las aprobaciones se habilitan cuando el analista termine de cerrar el conteo. Mientras tanto podés revisar.</div>';
+    h += '<div class="fila"><select id="fAlm" onchange="listarAprob()"><option value="">Todos los almacenes</option>' + almacenes.map(function (a) { return '<option>' + a + '</option>'; }).join('') + '</select>' +
+      '<select id="fEst" onchange="listarAprob()"><option value="JUSTIFICADO">Para aprobar</option><option value="APROBADO">Aprobados</option><option value="RECHAZADO">Rechazados</option><option value="">Todos</option></select></div>' +
+      '<div id="listaAprob"></div>' +
+      (r.habilitadas ? '<div class="tarjeta"><label>Comentario (obligatorio para rechazar)</label><input id="comAprob">' +
+        '<div class="fila" style="margin-top:10px"><button class="ok" onclick="decidir(\'APROBADO\')">Aprobar seleccionados</button><button class="peligro" onclick="decidir(\'RECHAZADO\')">Rechazar seleccionados</button></div></div>' : '');
+    $('vista').innerHTML = h; listarAprob();
+  }).catch(error);
+}
+function listarAprob() {
+  var fa = $('fAlm').value, fe = $('fEst').value;
+  var l = S.aprob.filter(function (x) { return (!fa || x.almacen === fa) && (!fe || x.estado === fe); });
+  var total = l.reduce(function (s, x) { return s + x.diferenciaValor; }, 0);
+  $('listaAprob').innerHTML = '<p class="sub">' + l.length + ' artículos · diferencia neta ' + pesos(total) + ' · <a href="#" onclick="event.preventDefault();marcarTodos(true)">marcar todos</a> · <a href="#" onclick="event.preventDefault();marcarTodos(false)">ninguno</a></p>' +
+    l.map(function (x) {
+      return '<div class="tarjeta"><div class="fila" style="align-items:flex-start"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" style="width:24px;height:24px;flex:none"' + (x.estado !== 'JUSTIFICADO' ? '' : '') + '>' +
+        '<div><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + ' <span class="chip ' + x.estado + '">' + x.estado + '</span>' +
+        '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + x.estadoStock : '') + ' · SAP ' + n(x.cantidadSap) + ' · Físico ' + n(x.cantidadFisica) + ' ' + esc(x.umb) + '</div>' +
+        '<div style="margin-top:4px">Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + ' · ' + pesos(x.diferenciaValor) + '</b></div>' +
+        '<div style="margin-top:6px"><b>' + esc(x.motivo) + '</b>: ' + esc(x.detalle) + '</div>' +
+        '<div class="sub">Justificó ' + esc(x.lider) + (x.evidencia ? ' · <a href="' + esc(x.evidencia) + '" target="_blank">ver foto</a>' : '') + '</div>' +
+        (x.aprobador ? '<div class="sub">Decidió ' + esc(x.aprobador) + (x.comentario ? ': ' + esc(x.comentario) : '') + '</div>' : '') +
+        '</div></div></div>';
+    }).join('');
+}
+function marcarTodos(v) { Array.prototype.forEach.call(document.querySelectorAll('.chkAprob'), function (c) { c.checked = v; }); }
+function decidir(decision) {
+  var claves = Array.prototype.filter.call(document.querySelectorAll('.chkAprob'), function (c) { return c.checked; }).map(function (c) { return c.value; });
+  if (!claves.length) { alert('Marcá al menos un artículo.'); return; }
+  if (!confirm((decision === 'APROBADO' ? 'Aprobar ' : 'Rechazar ') + claves.length + ' artículos?')) return;
+  api('apiAprobar', S.token, { claves: claves, decision: decision, comentario: $('comAprob').value })
+    .then(function (r) { alert(r.registradas + ' registrados.'); pantallaAprobar(); }).catch(error);
+}
+
+/* ---------- Impresión de marbetes ---------- */
+function pantallaImprimir() {
+  if (!S.almacen) S.almacen = S.almacenes.length ? S.almacenes[0].codigo : null;
+  $('vista').innerHTML = '<h2>Imprimir marbetes</h2><p class="sub">Hoja A4, 8 marbetes por hoja con línea de corte. En el diálogo de impresión elegí tamaño A4 y escala 100%.</p>' +
+    '<label>Almacén</label>' + selectorAlmacen('pAlm', 'S.almacen=this.value') +
+    '<label>Marbetes</label><select id="pTipo"><option value="LISTADO">Del listado (A y B)</option><option value="BLANCO">En blanco</option><option value="TODOS">Todos</option></select>' +
+    '<label><input type="checkbox" id="pNo" style="width:auto" checked> Solo los que no se imprimieron</label>' +
+    '<button class="grande" onclick="prepararImpresion()">Preparar e imprimir</button><div id="pInfo"></div>';
+}
+function prepararImpresion() {
+  api('apiMarbetesImprimir', S.token, $('pAlm').value, $('pTipo').value, $('pNo').checked).then(function (l) {
+    if (!l.length) { $('pInfo').innerHTML = '<div class="msg aviso">No hay marbetes para imprimir con ese filtro.</div>'; return; }
+    var cont = $('hojas'); cont.innerHTML = '';
+    for (var i = 0; i < l.length; i += 8) {
+      var hoja = document.createElement('div'); hoja.className = 'hoja';
+      l.slice(i, i + 8).forEach(function (m) {
+        var d = document.createElement('div'); d.className = 'marb';
+        d.innerHTML = '<div class="cab"><span>VENTALUM S.A.I.C. · Inventario 2026</span><span>N° ' + m.numero + '</span></div>' +
+          '<div class="cuerpo"><div class="qr" id="qr' + m.numero + '"></div><div class="datos">' +
+          '<div>Almacén: <b>' + m.almacen + '</b> ' + esc(m.almacenDesc || '') + '</div>' +
+          (m.material ? '<div class="grande">' + esc(m.material) + '</div><div>' + esc((m.descripcion || '').slice(0, 60)) + '</div>' +
+            '<div>Lote: <b>' + esc(m.lote || '-') + '</b> · UMB: <b>' + esc(m.umb) + '</b>' + (m.estado !== 'Libre' ? ' · <b>' + m.estado + '</b>' : '') + '</div>' +
+            '<div>Clase ' + esc(m.clase) + ' · Prioridad ' + m.prioridad + '</div>'
+            : '<div class="linea">Material:</div><div class="linea">Descripción:</div><div class="linea">Lote:</div>') +
+          '</div></div>' +
+          '<div class="linea">Cantidad 1er conteo:</div><div class="linea">Legajos:</div><div class="linea">Reconteo:</div>';
+        hoja.appendChild(d);
+      });
+      cont.appendChild(hoja);
+    }
+    l.forEach(function (m) { new QRCode($('qr' + m.numero), { text: 'MB|' + m.numero, width: 160, height: 160, correctLevel: QRCode.CorrectLevel.M }); });
+    $('pInfo').innerHTML = '<div class="msg ok">' + l.length + ' marbetes en ' + Math.ceil(l.length / 8) + ' hojas.</div>';
+    setTimeout(function () {
+      window.print();
+      if (confirm('¿Se imprimieron bien? Si confirmás, quedan marcados como impresos.')) {
+        api('apiMarcarImpresos', S.token, l.map(function (m) { return m.numero; })).then(function () { $('pInfo').innerHTML += '<div class="msg ok">Marcados como impresos.</div>'; });
+      }
+    }, 600);
+  }).catch(error);
+}
+
+/* Inicio */
+S.token = leer('inv_token');
+if (S.token) iniciar(); else pantallaLogin();
+</script>
+</body>
+</html>
