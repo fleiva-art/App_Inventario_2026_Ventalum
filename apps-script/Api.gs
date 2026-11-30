@@ -1,12 +1,21 @@
 /**
- * App web: acceso con legajo y PIN, y funciones que llama la pantalla (google.script.run).
+ * Servicio de la app: acceso con legajo y PIN y funciones que llama la pantalla.
+ * Se puede llamar por google.script.run (pantalla dentro de Google) o por POST (pantalla publicada en GitHub Pages).
  */
 
 var ROLES = {
   OPERARIO: ['contar'],
-  LIDER: ['contar', 'pendientes', 'justificar', 'imprimir', 'dashboard'],
-  GERENTE: ['dashboard', 'aprobar'],
-  ANALISTA: ['contar', 'pendientes', 'justificar', 'imprimir', 'dashboard', 'aprobar', 'verSap']
+  LIDER: ['contar', 'urgente', 'justificar', 'imprimir', 'avance', 'cerrar', 'anular'],
+  JEFE: ['avance', 'montos', 'detalle', 'preaprobar', 'imprimir'],
+  GERENTE: ['avance', 'montos', 'detalle', 'aprobar'],
+  ANALISTA: ['contar', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'aprobar', 'cerrar', 'anular']
+};
+
+var API = {
+  login: apiLogin, inicio: apiInicio, indice: apiIndice, catalogo: apiCatalogo, registrar: apiRegistrar,
+  cerrarArticulo: apiCerrarArticulo, cerrarAlmacen: apiCerrarAlmacen, anular: apiAnular, urgente: apiUrgente,
+  justificar: apiJustificar, subirFoto: apiSubirFoto, avance: apiAvance, detalle: apiDetalle, aprobaciones: apiAprobaciones,
+  aprobar: apiAprobar, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
 };
 
 function doGet() {
@@ -16,6 +25,27 @@ function doGet() {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
+/** Entrada para la pantalla publicada fuera de Google: {fn, args}. */
+function doPost(e) {
+  var salida;
+  try {
+    var req = JSON.parse(e.postData.contents);
+    if (!API[req.fn]) throw new Error('Función desconocida');
+    salida = { ok: true, data: API[req.fn].apply(null, req.args || []) };
+  } catch (err) {
+    salida = { ok: false, error: err.message || String(err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(salida)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** Para google.script.run: una sola función con el mismo contrato que doPost. */
+function llamar(fn, args) {
+  if (!API[fn]) throw new Error('Función desconocida');
+  return API[fn].apply(null, args || []);
+}
+
+/* ---------- Sesión y alcance ---------- */
+
 function sesion_(token) {
   var u = token && CacheService.getScriptCache().get('s_' + token);
   if (!u) throw new Error('SESION_VENCIDA');
@@ -23,368 +53,454 @@ function sesion_(token) {
   return JSON.parse(u);
 }
 
-function exigir_(usuario, permiso) {
-  if ((ROLES[usuario.rol] || []).indexOf(permiso) < 0) throw new Error('Tu usuario no tiene permiso para esta acción.');
-}
-
-function puedeAlmacen_(usuario, almacen) {
-  return usuario.almacenes === 'TODOS' || usuario.almacenes.split(',').map(function (a) { return a.trim().toUpperCase(); }).indexOf(almacen) >= 0;
+function exigir_(u, permiso) {
+  if ((ROLES[u.rol] || []).indexOf(permiso) < 0) throw new Error('Tu usuario no tiene permiso para esta acción.');
 }
 
 function apiLogin(legajo, pin) {
   legajo = String(legajo || '').trim();
-  pin = String(pin || '').trim();
-  var fila = datos_(HOJAS.USUARIOS).filter(function (f) {
-    return String(f[0]).trim() === legajo && normalizarTexto_(f[6]) !== 'NO';
-  })[0];
-  if (!fila || String(fila[5]).trim() !== pin) throw new Error('Legajo o PIN incorrecto.');
-  var usuario = {
-    legajo: legajo, nombre: fila[1], rol: normalizarTexto_(fila[2]) || 'OPERARIO', area: fila[3],
-    almacenes: normalizarTexto_(fila[4]) || 'TODOS'
+  var cache = CacheService.getScriptCache();
+  var intentos = Number(cache.get('int_' + legajo) || 0);
+  if (intentos >= 5) throw new Error('Demasiados intentos. Esperá 10 minutos o pedile al analista que revise tu PIN.');
+  var usuarios = leerUsuarios_();
+  var u = usuarios.filter(function (x) { return x.legajo === legajo && x.activo; })[0];
+  if (!u || u.pin !== String(pin || '').trim()) {
+    cache.put('int_' + legajo, String(intentos + 1), 600);
+    throw new Error('Legajo o PIN incorrecto.');
+  }
+  cache.remove('int_' + legajo);
+  if (!ROLES[u.rol]) u.rol = 'OPERARIO';
+  // El operario hereda almacenes y área de su líder si no tiene propios.
+  var jefe = u.reporta ? usuarios.filter(function (x) { return x.legajo === u.reporta; })[0] : null;
+  var almacenes = u.almacenes && u.almacenes !== 'TODOS' ? u.almacenes : (jefe && jefe.almacenes && jefe.almacenes !== 'TODOS' ? jefe.almacenes : '');
+  var sesion = {
+    legajo: u.legajo, nombre: u.nombre, rol: u.rol, area: u.area || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
+    almacenes: (u.rol === 'JEFE' || u.rol === 'GERENTE' || u.rol === 'ANALISTA') ? [] :
+      almacenes.split(/[,;\s]+/).map(function (a) { return a.trim(); }).filter(function (a) { return a; }),
+    permisos: ROLES[u.rol]
   };
-  if (!ROLES[usuario.rol]) usuario.rol = 'OPERARIO';
-  usuario.permisos = ROLES[usuario.rol];
   var token = Utilities.getUuid();
-  CacheService.getScriptCache().put('s_' + token, JSON.stringify(usuario), 21600);
-  return { token: token, usuario: usuario };
+  cache.put('s_' + token, JSON.stringify(sesion), 21600);
+  var reg = cargarRegistros_();
+  return { token: token, usuario: sesion, ultimoMarbete: reg.maxPorLegajo[u.legajo] || 0 };
 }
 
-/** Almacenes del usuario con avance de marbetes. */
+/** ¿El usuario ve este artículo? Analista: todo. Jefe y gerente: su área. Líder y operario: sus almacenes y su área. */
+function puede_(u, g) {
+  if (u.rol === 'ANALISTA') return true;
+  if (u.almacenes && u.almacenes.length && u.almacenes.indexOf(g.a) < 0 && u.area !== 'Calidad') return false;
+  if (u.area && g.ar !== u.area) return false;
+  return true;
+}
+
+function contexto_(token, permiso) {
+  var u = sesion_(token);
+  if (permiso) exigir_(u, permiso);
+  return { u: u, cat: catalogo_(), reg: cargarRegistros_(), cfg: leerConfig_(), exc: leerExcepciones_() };
+}
+
+function resultadosVisibles_(x, almacen) {
+  return todasLasClaves_(x.cat, x.reg).filter(function (k) {
+    if (almacen && k.split('|')[0] !== almacen) return false;
+    return puede_(x.u, grupoDe_(x.cat, k));
+  }).map(function (k) { return resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc); });
+}
+
+/* ---------- Inicio y catálogo ---------- */
+
 function apiInicio(token) {
-  var u = sesion_(token);
-  var modelo = cargarModelo_();
-  var avance = {};
-  modelo.marbetes.forEach(function (m) {
-    if (m.estadoMarbete === 'ANULADO' || m.estadoMarbete === 'LIBRE') return;
-    var a = avance[m.almacen] = avance[m.almacen] || { total: 0, contados: 0, recontar: 0 };
-    a.total++;
-    if (m.estadoMarbete === 'CONTADO') a.contados++;
-    if (m.estadoMarbete === 'RECONTAR') a.recontar++;
+  var x = contexto_(token);
+  var resumen = {};
+  resultadosVisibles_(x).forEach(function (r) {
+    var a = resumen[r.grupo.a] = resumen[r.grupo.a] || { codigo: r.grupo.a, descripcion: x.cat.descAlmacen[r.grupo.a] || '', articulos: 0, contados: 0, recontar: 0 };
+    a.articulos++;
+    if (r.estado !== 'PENDIENTE') a.contados++;
+    if (r.estado === 'RECONTAR') a.recontar++;
   });
-  var almacenes = leerAlmacenes_().filter(function (a) { return a.incluir && puedeAlmacen_(u, a.codigo); })
-    .map(function (a) {
-      var av = avance[a.codigo] || { total: 0, contados: 0, recontar: 0 };
-      return { codigo: a.codigo, descripcion: a.descripcion || '', planta: a.planta, total: av.total, contados: av.contados, recontar: av.recontar };
-    }).filter(function (a) { return a.total > 0 || u.rol === 'ANALISTA'; });
   var motivos = datos_(HOJAS.MOTIVOS).filter(function (f) { return f[0]; }).map(function (f) { return { codigo: f[0], texto: f[1] }; });
-  return { usuario: u, almacenes: almacenes, motivos: motivos, aprobacionesHabilitadas: modelo.cfg.aprobacionesHabilitadas };
+  return { usuario: x.u, almacenes: Object.keys(resumen).sort().map(function (k) { return resumen[k]; }), motivos: motivos,
+    aprobacionesHabilitadas: x.cfg.aprobacionesHabilitadas, versionIndice: x.cat.version };
 }
 
-/** Lista de marbetes de un almacén por prioridad. Sin cantidades de SAP. */
-function apiListaAlmacen(token, almacen) {
-  var u = sesion_(token);
-  exigir_(u, 'contar');
-  if (!puedeAlmacen_(u, almacen)) throw new Error('No tenés asignado el almacén ' + almacen);
-  var modelo = cargarModelo_();
-  var lista = modelo.marbetes.filter(function (m) { return m.almacen === almacen && m.estadoMarbete !== 'ANULADO'; })
-    .map(function (m) {
-      return { numero: m.numero, tipo: m.tipo, material: m.material, descripcion: m.descripcion, lote: m.lote, umb: m.umb,
-        estado: m.estado, clase: m.clase, prioridad: m.prioridad, estadoMarbete: m.estadoMarbete };
-    });
-  var orden = { RECONTAR: 0, PENDIENTE: 1, CONTADO: 2, LIBRE: 3 };
-  lista.sort(function (a, b) { return (orden[a.estadoMarbete] - orden[b.estadoMarbete]) || (a.prioridad - b.prioridad); });
-  return lista;
-}
-
-/** Datos de un marbete para cargar su cantidad. */
-function apiMarbete(token, numero) {
-  var u = sesion_(token);
-  exigir_(u, 'contar');
-  var modelo = cargarModelo_();
-  var m = modelo.marbetePorNumero[String(numero).trim()];
-  if (!m) throw new Error('No existe el marbete ' + numero);
-  if (m.estadoMarbete === 'ANULADO') throw new Error('El marbete ' + numero + ' está anulado.');
-  if (!puedeAlmacen_(u, m.almacen)) throw new Error('El marbete es del almacén ' + m.almacen + ', que no tenés asignado.');
-  var info = rondaParaMarbete_(modelo, m);
-  return {
-    numero: m.numero, tipo: m.tipo, almacen: m.almacen, material: m.material, descripcion: m.descripcion, lote: m.lote,
-    umb: m.umb, estado: m.estado, clase: m.clase, ronda: info.ronda, yaContado: info.yaContado,
-    esReconteo: info.ronda > 1 && !info.yaContado
-  };
-}
-
-function apiBuscarMaterial(token, texto) {
+/** Materiales del listado de stock (sin cantidades ni precios), para buscar y validar lotes en el celular. */
+function apiIndice(token) {
   sesion_(token);
-  texto = normalizarTexto_(texto);
-  if (texto.length < 3) return [];
-  var vistos = {};
-  var res = [];
-  datos_(HOJAS.OBJETIVOS).some(function (f) {
-    var mat = texto_(f[C_OBJ.material]);
-    if (vistos[mat]) return false;
-    if (mat.indexOf(texto) >= 0 || normalizarTexto_(f[C_OBJ.descripcion]).indexOf(texto) >= 0) {
-      vistos[mat] = true;
-      res.push({ material: mat, descripcion: f[C_OBJ.descripcion], umb: f[C_OBJ.umb] });
-    }
-    return res.length >= 15;
-  });
-  return res;
+  var cat = catalogo_();
+  var m = {};
+  Object.keys(cat.materiales).forEach(function (k) { var x = cat.materiales[k]; m[k] = [x.d, x.u, x.l]; });
+  return { version: cat.version, materiales: m };
 }
+
+function estadoParaCelular_(x, r) {
+  var anteriores = (x.reg.porClave[r.clave] || []).filter(function (c) { return c.ronda === rondaParaContar_(r) - 1 && c.legajo === x.u.legajo; });
+  return { s: r.estado, r: rondaParaContar_(r), n: r.marbetes || 0, yo: anteriores.length > 0 };
+}
+
+/** Artículos de un almacén para contar, ordenados por valor total del artículo. Sin cantidades de SAP. */
+function apiCatalogo(token, almacen) {
+  var x = contexto_(token, 'contar');
+  var lista = resultadosVisibles_(x, almacen).map(function (r) {
+    var g = r.grupo;
+    return { k: r.clave, m: g.m, d: g.d, u: g.u, e: g.e, c: g.c, o: g.o, l: g.l, f: g.fueraSap ? 1 : 0, st: estadoParaCelular_(x, r) };
+  });
+  lista.sort(function (a, b) { return a.o - b.o || (a.m < b.m ? -1 : 1); });
+  return { almacen: almacen, articulos: lista };
+}
+
+/* ---------- Registro de marbetes ---------- */
+
+var MENSAJES = {
+  OK: 'Guardado.',
+  'EN CONTEO': 'Guardado. Si hay más posiciones de este artículo, seguí cargando. Si no, tocá "No hay más posiciones".',
+  'EN RECONTEO': 'Guardado. Si hay más posiciones, seguí cargando. Si no, tocá "No hay más posiciones".',
+  RECONTAR: 'Hay que recontar este artículo. Lo tiene que hacer otra persona.',
+  JUSTIFICAR: 'Guardado. El líder tiene que revisar la diferencia.'
+};
 
 /**
- * Registra un conteo.
- * datos: {numero, cantidad, contadores, origen, observacion, corregir, material, lote, estado, descripcion, umb}
- * Devuelve solo si quedó OK, en conteo o si hay que recontar: nunca la cantidad de SAP.
+ * Registra marbetes. items: [{numero, almacen, material, lote, estado, cantidad, observacion, origen}]
+ * El número de marbete lo genera el celular (legajo-consecutivo), así el operario no espera al servidor.
+ * Si un número ya existe se devuelve el resultado guardado (reintentos sin duplicar).
  */
-function apiRegistrarConteo(token, datos) {
+function apiRegistrar(token, items) {
   var u = sesion_(token);
   exigir_(u, 'contar');
-  var cantidad = num_(datos.cantidad);
-  if (datos.cantidad === '' || datos.cantidad === null || isNaN(cantidad) || cantidad < 0) throw new Error('Cantidad inválida.');
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var modelo = cargarModelo_();
-    var m = modelo.marbetePorNumero[String(datos.numero).trim()];
-    if (!m) throw new Error('No existe el marbete ' + datos.numero);
-    if (!puedeAlmacen_(u, m.almacen)) throw new Error('No tenés asignado el almacén ' + m.almacen);
-
-    if (!m.material) {
-      var mat = normalizarTexto_(datos.material);
-      if (!mat) throw new Error('El marbete está en blanco: indicá el material.');
-      var d = modelo.descMaterial[mat] || {};
-      m.material = mat;
-      m.lote = normalizarTexto_(datos.lote);
-      m.estado = datos.estado || 'Libre';
-      m.descripcion = d.descripcion || datos.descripcion || '';
-      m.umb = d.umb || datos.umb || '';
-      hoja_(HOJAS.MARBETES).getRange(m.fila, C_MARB.material + 1, 1, 5)
-        .setValues([[m.material, m.descripcion, m.lote, m.umb, m.estado]]);
-      var k = claveResultado_(m.almacen, m.material, m.estado);
-      (modelo.marbetesPorClave[k] = modelo.marbetesPorClave[k] || []).push(m);
-    }
-
-    var info = rondaParaMarbete_(modelo, m);
-    if (info.yaContado && !datos.corregir) {
-      return { estado: 'YA_CONTADO', mensaje: 'Este marbete ya tiene conteo en esta ronda. Si querés corregirlo, marcá "Corregir".' };
-    }
-    if (datos.corregir && u.rol === 'OPERARIO') throw new Error('Solo el líder puede corregir un conteo.');
-
-    var fila = [nuevoId_('C'), ahora_(), m.numero, m.almacen, m.material, m.lote, m.estado, info.ronda, cantidad, m.umb,
-      u.legajo, datos.contadores || '', datos.origen || 'MANUAL', datos.foto || '', datos.observacion || ''];
-    var hc = hoja_(HOJAS.CONTEOS);
-    var r0 = hc.getLastRow() + 1;
-    hc.getRange(r0, 1, 1, 6).setNumberFormat('@');
-    hc.getRange(r0, 1, 1, fila.length).setValues([fila]);
-
-    var clave = claveResultado_(m.almacen, m.material, m.estado);
-    var c = { orden: 1e9, marbete: m.numero, almacen: m.almacen, material: m.material, lote: m.lote, estado: m.estado,
-      ronda: info.ronda, cantidad: cantidad, legajo: u.legajo };
-    (modelo.conteosPorClave[clave] = modelo.conteosPorClave[clave] || []).push(c);
-    (modelo.conteosPorMarbete[m.numero] = modelo.conteosPorMarbete[m.numero] || []).push(c);
-    var r = recalcularGrupo_(clave, modelo);
-
-    var respuesta = { estado: r.estado, ronda: info.ronda };
-    if (r.estado === 'RECONTAR') {
-      respuesta.mensaje = 'Hay que recontar este artículo con otra pareja.';
-      respuesta.marbetes = (modelo.marbetesPorClave[clave] || []).map(function (x) { return x.numero; });
-    } else if (r.estado === 'EN CONTEO') {
-      respuesta.mensaje = 'Guardado. Faltan otros marbetes de este artículo: ' + (r.faltan || []).join(', ');
-    } else if (r.estado === 'JUSTIFICAR') {
-      respuesta.mensaje = 'Guardado. El líder tiene que justificar la diferencia.';
-    } else {
-      respuesta.mensaje = 'Guardado.';
-    }
-    return respuesta;
+    var x = { u: u, cat: catalogo_(), reg: cargarRegistros_(), cfg: leerConfig_(), exc: leerExcepciones_() };
+    var filas = [], cambiadas = {}, salida = [];
+    (items || []).forEach(function (it) {
+      var numero = String(it.numero || '').trim();
+      try {
+        if (!numero) throw new Error('Falta el número de marbete.');
+        var previo = x.reg.marbetes[numero];
+        if (previo) {
+          var kp = claveResultado_(previo.almacen, previo.material, previo.estado);
+          salida.push({ numero: numero, ok: true, clave: kp, repetido: true, estado: resultadoDe_(x.cat, x.reg, kp, x.cfg, x.exc).estado });
+          return;
+        }
+        var mat = normalizarMaterial_(it.material);
+        var info = x.cat.materiales[mat];
+        if (!info) throw new Error('El material ' + mat + ' no está en el listado de stock.');
+        var almacen = normalizarTexto_(it.almacen);
+        var estado = it.estado || (u.area === 'Calidad' ? 'Calidad' : 'Libre');
+        var clave = claveResultado_(almacen, mat, estado);
+        var g = grupoDe_(x.cat, clave);
+        if (!puede_(u, g)) throw new Error('No tenés asignado ' + almacen + (estado !== 'Libre' ? ' (' + estado + ')' : '') + '.');
+        var cantidad = num_(it.cantidad);
+        if (it.cantidad === '' || it.cantidad === null || isNaN(cantidad) || cantidad < 0) throw new Error('Cantidad inválida.');
+        var lote = normalizarTexto_(it.lote);
+        var tipo = tipoDeLote_(lote, g.l, lotesDeMaterial_(x.cat, mat));
+        if (tipo === 'INVALIDO') throw new Error('El lote ' + lote + ' no existe en SAP para ' + mat + '.');
+        var r = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
+        if (ESTADOS_CERRADOS.indexOf(r.estado) >= 0 && u.rol === 'OPERARIO') {
+          throw new Error('El artículo ya está en revisión del líder (' + r.estado + '). Avisale al líder.');
+        }
+        var ronda = rondaParaContar_(r);
+        if (x.cfg.reconteoOtraPersona && ronda > 1 && u.rol !== 'ANALISTA' &&
+          (x.reg.porClave[clave] || []).some(function (c) { return c.ronda === ronda - 1 && c.legajo === u.legajo; })) {
+          throw new Error('El reconteo lo tiene que hacer otra persona.');
+        }
+        var c = { numero: numero, almacen: almacen, material: mat, lote: lote, tipoLote: tipo, estado: estado, ronda: ronda,
+          cantidad: cantidad, legajo: u.legajo, fecha: Date.now() };
+        filas.push([numero, ahora_(), almacen, mat, info.d, lote, tipo, estado, ronda, cantidad, info.u, u.legajo, u.nombre,
+          it.origen || 'APP', it.observacion || '', '', '']);
+        x.reg.marbetes[numero] = c;
+        (x.reg.porClave[clave] = x.reg.porClave[clave] || []).push(c);
+        cambiadas[clave] = true;
+        salida.push({ numero: numero, ok: true, clave: clave });
+      } catch (e) {
+        salida.push({ numero: numero, ok: false, error: e.message });
+      }
+    });
+    escribirRegistros_(filas);
+    var resultados = Object.keys(cambiadas).map(function (k) { return resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc); });
+    if (resultados.length) actualizarResultados_(resultados);
+    var porClave = {};
+    resultados.forEach(function (r) { porClave[r.clave] = r; });
+    salida.forEach(function (s) {
+      if (!s.ok || s.repetido) return;
+      var r = porClave[s.clave];
+      s.estado = r.estado;
+      s.mensaje = MENSAJES[r.estado] || 'Guardado.';
+      s.st = estadoParaCelular_(x, r);
+    });
+    return salida;
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Para el líder: artículos para recontar y para justificar en su almacén. */
-function apiPendientes(token, almacen) {
-  var u = sesion_(token);
-  exigir_(u, 'pendientes');
-  var modelo = cargarModelo_();
-  var recontar = [], justificar = [], enConteo = [];
-  var claves = {};
-  Object.keys(modelo.marbetesPorClave).forEach(function (k) { claves[k] = true; });
-  Object.keys(modelo.conteosPorClave).forEach(function (k) { claves[k] = true; });
-  Object.keys(claves).forEach(function (k) {
-    if (k.split('|')[0] !== almacen) return;
-    var r = resultadoDe_(modelo, k);
-    var g = r.grupo;
-    var base = { clave: k, material: g.material, descripcion: g.descripcion, umb: g.umb, estado: g.estado, clase: g.clase, prioridad: g.prioridad };
-    if (r.estado === 'RECONTAR') {
-      base.marbetes = (modelo.marbetesPorClave[k] || []).filter(function (m) { return estadoMarbete_(modelo, m, r) === 'RECONTAR'; })
-        .map(function (m) { return { numero: m.numero, lote: m.lote }; });
-      recontar.push(base);
-    } else if (r.estado === 'JUSTIFICAR') {
-      base.cantidadSap = g.cantidad;
-      base.cantidadFisica = r.cantidadFisica;
-      base.diferencia = r.evaluacion.diferencia;
-      base.diferenciaValor = r.evaluacion.diferenciaValor;
-      justificar.push(base);
-    } else if (r.estado === 'EN CONTEO') {
-      base.faltan = r.faltan;
-      enConteo.push(base);
-    }
-  });
-  var orden = function (a, b) { return a.prioridad - b.prioridad; };
-  return { recontar: recontar.sort(orden), justificar: justificar.sort(orden), enConteo: enConteo.sort(orden) };
+function registrarCierre_(x, r, tipo) {
+  var g = r.grupo;
+  var ronda = rondaParaContar_(r);
+  hoja_(HOJAS.CIERRES).appendRow([ahora_(), g.a, "'" + g.m, g.e, ronda, "'" + x.u.legajo, x.u.nombre, tipo]);
+  (x.reg.cierres[r.clave] = x.reg.cierres[r.clave] || {})[ronda] = true;
+  return resultadoDe_(x.cat, x.reg, r.clave, x.cfg, x.exc);
 }
 
-/** datos: {clave, motivo, detalle, foto: {base64, tipo, nombre}} */
-function apiJustificar(token, datos) {
-  var u = sesion_(token);
-  exigir_(u, 'justificar');
-  if (!datos.motivo) throw new Error('Elegí un motivo.');
-  if (!datos.detalle || String(datos.detalle).trim().length < 5) throw new Error('Escribí el detalle de la diferencia.');
+/** "No hay más posiciones": cierra la ronda actual del artículo y lo evalúa. */
+function apiCerrarArticulo(token, clave) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var modelo = cargarModelo_();
-    var r = resultadoDe_(modelo, datos.clave);
-    if (r.estado !== 'JUSTIFICAR' && r.estado !== 'JUSTIFICADO' && r.estado !== 'RECHAZADO') {
-      throw new Error('Este artículo no está para justificar (estado ' + r.estado + ').');
+    var x = contexto_(token, 'contar');
+    var r = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
+    if (!puede_(x.u, r.grupo)) throw new Error('No tenés asignado este artículo.');
+    var abierto = ['EN CONTEO', 'EN RECONTEO', 'OK', 'PENDIENTE', 'RECONTAR'].indexOf(r.estado) >= 0;
+    if (!abierto) throw new Error('El artículo ya está en revisión (' + r.estado + ').');
+    var sinConteo = r.estado === 'PENDIENTE' || r.estado === 'RECONTAR';
+    if (sinConteo && (ROLES[x.u.rol] || []).indexOf('cerrar') < 0) throw new Error('Solo el líder puede cerrar un artículo sin contar.');
+    var nuevo = registrarCierre_(x, r, 'ARTICULO');
+    actualizarResultados_([nuevo]);
+    return { clave: clave, estado: nuevo.estado, mensaje: MENSAJES[nuevo.estado] || nuevo.estado, st: estadoParaCelular_(x, nuevo) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** El líder da por terminado el conteo de un almacén: lo que falta se toma como no encontrado (0). No toca los reconteos. */
+function apiCerrarAlmacen(token, almacen) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var x = contexto_(token, 'cerrar');
+    var abiertos = resultadosVisibles_(x, almacen).filter(function (r) {
+      return r.estado === 'PENDIENTE' || r.estado === 'EN CONTEO' || r.estado === 'EN RECONTEO' || (r.estado === 'OK' && !r.completo);
+    });
+    var h = hoja_(HOJAS.CIERRES);
+    var filas = abiertos.map(function (r) {
+      var ronda = rondaParaContar_(r);
+      (x.reg.cierres[r.clave] = x.reg.cierres[r.clave] || {})[ronda] = true;
+      return [ahora_(), r.grupo.a, r.grupo.m, r.grupo.e, ronda, x.u.legajo, x.u.nombre, 'ALMACEN'];
+    });
+    if (filas.length) {
+      var ini = h.getLastRow() + 1;
+      h.getRange(ini, 3, filas.length, 1).setNumberFormat('@');
+      h.getRange(ini, 6, filas.length, 1).setNumberFormat('@');
+      h.getRange(ini, 1, filas.length, 8).setValues(filas);
+      actualizarResultados_(abiertos.map(function (r) { return resultadoDe_(x.cat, x.reg, r.clave, x.cfg, x.exc); }));
     }
-    var evidencia = '';
-    if (datos.foto && datos.foto.base64) evidencia = guardarFoto_(modelo.cfg, datos.foto, r.grupo);
-    var g = r.grupo;
-    hoja_(HOJAS.JUSTIFICACIONES).appendRow([nuevoId_('J'), ahora_(), g.almacen, "'" + g.material, r.evaluacion.diferencia,
-      r.evaluacion.diferenciaValor, datos.motivo, datos.detalle, evidencia, u.nombre + ' (' + u.legajo + ')', g.estado]);
-    modelo.justificaciones[datos.clave] = { motivo: datos.motivo };
-    delete modelo.aprobaciones[datos.clave];
-    recalcularGrupo_(datos.clave, modelo);
+    return { cerrados: filas.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function apiAnular(token, numero, motivo) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var x = contexto_(token, 'anular');
+    var m = x.reg.marbetes[String(numero)];
+    if (!m) throw new Error('No existe el marbete ' + numero);
+    if (!motivo) throw new Error('Indicá el motivo de la anulación.');
+    var clave = claveResultado_(m.almacen, m.material, m.estado);
+    if (!puede_(x.u, grupoDe_(x.cat, clave))) throw new Error('No tenés asignado este artículo.');
+    hoja_(HOJAS.REGISTRO).getRange(m.fila, C_REG.anulado + 1).setValue(motivo + ' (' + x.u.nombre + ', ' +
+      Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm') + ')');
+    x.reg.porClave[clave] = (x.reg.porClave[clave] || []).filter(function (c) { return c.numero !== m.numero; });
+    actualizarResultados_([resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc)]);
     return { ok: true };
   } finally {
     lock.releaseLock();
   }
 }
 
-function guardarFoto_(cfg, foto, grupo) {
-  if (!cfg.carpetaEvidencias) return '';
-  var bytes = Utilities.base64Decode(foto.base64);
-  var nombre = grupo.almacen + '_' + grupo.material + '_' +
-    Utilities.formatDate(new Date(), 'America/Argentina/Buenos_Aires', 'yyyyMMdd_HHmmss') + '.jpg';
-  var archivo = DriveApp.getFolderById(cfg.carpetaEvidencias).createFile(Utilities.newBlob(bytes, foto.tipo || 'image/jpeg', nombre));
-  return archivo.getUrl();
-}
+/* ---------- Líder: urgente y justificaciones ---------- */
 
-/** Guarda una foto de un marbete escrito a mano o del material y devuelve el link. */
-function apiSubirFoto(token, foto, almacen, material) {
-  sesion_(token);
-  return guardarFoto_(leerConfig_(), foto, { almacen: almacen || 'SIN', material: material || 'FOTO' });
-}
-
-/** Datos del dashboard. Las diferencias en $ solo las ven gerencia y analista. */
-function apiDashboard(token) {
-  var u = sesion_(token);
-  exigir_(u, 'dashboard');
-  var verMontos = u.rol === 'GERENTE' || u.rol === 'ANALISTA';
-  var modelo = cargarModelo_();
-  var porAlmacen = {};
-  var totales = { marbetes: 0, contados: 0, recontar: 0, aContar: 0, aContados: 0 };
-  modelo.marbetes.forEach(function (m) {
-    if (m.estadoMarbete === 'ANULADO' || m.estadoMarbete === 'LIBRE') return;
-    if (u.rol === 'LIDER' && !puedeAlmacen_(u, m.almacen)) return;
-    var a = porAlmacen[m.almacen] = porAlmacen[m.almacen] || { almacen: m.almacen, marbetes: 0, contados: 0, recontar: 0, estados: {}, valorSap: 0, valorDif: 0 };
-    a.marbetes++; totales.marbetes++;
-    if (m.estadoMarbete === 'CONTADO') { a.contados++; totales.contados++; }
-    if (m.estadoMarbete === 'RECONTAR') { a.recontar++; totales.recontar++; }
+function detalleMarbetes_(x, clave, ronda) {
+  return (x.reg.porClave[clave] || []).filter(function (c) { return !ronda || c.ronda === ronda; }).map(function (c) {
+    return { numero: c.numero, lote: c.lote, tipoLote: c.tipoLote, cantidad: c.cantidad, ronda: c.ronda, nombre: c.nombre || c.legajo };
   });
-  var claves = {};
-  Object.keys(modelo.objetivos).forEach(function (k) { claves[k] = true; });
-  Object.keys(modelo.conteosPorClave).forEach(function (k) { claves[k] = true; });
-  var estados = {};
-  var diferencias = [];
-  var motivos = {};
-  Object.keys(claves).forEach(function (k) {
-    var alm = k.split('|')[0];
-    if (u.rol === 'LIDER' && !puedeAlmacen_(u, alm)) return;
-    var r = resultadoDe_(modelo, k);
+}
+
+function apiUrgente(token) {
+  var x = contexto_(token, 'urgente');
+  var out = { recontar: [], justificar: [], enConteo: [], pendientes: {} };
+  resultadosVisibles_(x).forEach(function (r) {
     var g = r.grupo;
-    var a = porAlmacen[alm] = porAlmacen[alm] || { almacen: alm, marbetes: 0, contados: 0, recontar: 0, estados: {}, valorSap: 0, valorDif: 0 };
-    a.estados[r.estado] = (a.estados[r.estado] || 0) + 1;
-    estados[r.estado] = (estados[r.estado] || 0) + 1;
-    a.valorSap += g.valor || 0;
-    if (g.clase === 'A') {
-      totales.aContar++;
-      if (r.ronda) totales.aContados++;
-    }
-    if (r.evaluacion && r.evaluacion.diferencia !== 0) {
-      a.valorDif += r.evaluacion.diferenciaValor;
-      diferencias.push({ almacen: alm, material: g.material, descripcion: g.descripcion, estado: r.estado,
-        diferencia: r.evaluacion.diferencia, umb: g.umb, valor: r.evaluacion.diferenciaValor });
-    }
-    var j = modelo.justificaciones[k];
-    if (j && r.evaluacion) {
-      var mo = motivos[j.motivo] = motivos[j.motivo] || { motivo: j.motivo, cantidad: 0, valor: 0 };
-      mo.cantidad++; mo.valor += r.evaluacion.diferenciaValor;
+    var b = { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estado: g.e, clase: g.c, prioridad: g.o };
+    if (r.estado === 'PENDIENTE') { out.pendientes[g.a] = (out.pendientes[g.a] || 0) + 1; return; }
+    if (r.estado === 'RECONTAR') { b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); out.recontar.push(b); return; }
+    if (r.estado === 'EN CONTEO' || r.estado === 'EN RECONTEO') { b.ronda = r.ronda; b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); out.enConteo.push(b); return; }
+    if (r.estado === 'JUSTIFICAR' || r.estado === 'RECHAZADO') {
+      b.situacion = r.estado;
+      b.cantidadSap = g.q; b.cantidadFisica = r.cantidadFisica;
+      b.diferencia = r.evaluacion.diferencia; b.diferenciaValor = r.evaluacion.diferenciaValor;
+      b.marbetes = detalleMarbetes_(x, r.clave);
+      if (r.estado === 'RECHAZADO') {
+        var d = r.decisiones[r.decisiones.length - 1];
+        b.rechazo = d.aprobador + ': ' + d.comentario;
+      }
+      out.justificar.push(b);
     }
   });
-  diferencias.sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); });
-  var totalAbs = diferencias.reduce(function (s, d) { return s + Math.abs(d.valor); }, 0);
-  var acum = 0;
-  var pareto = diferencias.slice(0, 20).map(function (d) {
-    acum += Math.abs(d.valor);
-    d.pctAcumulado = totalAbs ? acum / totalAbs : 0;
-    if (!verMontos) { delete d.valor; }
-    return d;
-  });
-  var almacenes = Object.keys(porAlmacen).sort().map(function (k) {
-    var a = porAlmacen[k];
-    if (!verMontos) { delete a.valorSap; delete a.valorDif; }
-    return a;
-  });
-  return {
-    actualizado: Utilities.formatDate(new Date(), 'America/Argentina/Buenos_Aires', 'dd/MM HH:mm'),
-    totales: totales, estados: estados, almacenes: almacenes, pareto: pareto, verMontos: verMontos,
-    motivos: Object.keys(motivos).map(function (k) { var m = motivos[k]; if (!verMontos) delete m.valor; return m; }),
-    totalDiferenciaAbs: verMontos ? totalAbs : null,
-    totalDiferenciaNeta: verMontos ? diferencias.reduce(function (s, d) { return s + (d.valor || 0); }, 0) : null
-  };
+  var orden = function (a, b) { return a.almacen < b.almacen ? -1 : a.almacen > b.almacen ? 1 : a.prioridad - b.prioridad; };
+  out.recontar.sort(orden); out.justificar.sort(orden); out.enConteo.sort(orden);
+  return out;
 }
 
-/** Artículos justificados para aprobar. */
-function apiAprobaciones(token) {
-  var u = sesion_(token);
-  exigir_(u, 'aprobar');
-  var modelo = cargarModelo_();
-  var motivos = {};
-  datos_(HOJAS.MOTIVOS).forEach(function (f) { motivos[f[0]] = f[1]; });
-  var lista = [];
-  Object.keys(modelo.justificaciones).forEach(function (k) {
-    var r = resultadoDe_(modelo, k);
-    if (['JUSTIFICADO', 'APROBADO', 'RECHAZADO'].indexOf(r.estado) < 0) return;
-    var g = r.grupo, j = modelo.justificaciones[k], a = modelo.aprobaciones[k];
-    lista.push({
-      clave: k, almacen: g.almacen, material: g.material, descripcion: g.descripcion, umb: g.umb, estadoStock: g.estado,
-      cantidadSap: g.cantidad, cantidadFisica: r.cantidadFisica, diferencia: r.evaluacion.diferencia,
-      diferenciaValor: r.evaluacion.diferenciaValor, motivo: j.motivo + ' ' + (motivos[j.motivo] || ''),
-      detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider, estado: r.estado,
-      aprobador: a ? a.aprobador : '', comentario: a ? a.comentario : ''
-    });
-  });
-  lista.sort(function (x, y) { return Math.abs(y.diferenciaValor) - Math.abs(x.diferenciaValor); });
-  return { habilitadas: modelo.cfg.aprobacionesHabilitadas, lista: lista };
-}
-
-/** datos: {claves: [...], decision: 'APROBADO'|'RECHAZADO', comentario} */
-function apiAprobar(token, datos) {
-  var u = sesion_(token);
-  exigir_(u, 'aprobar');
+/** datos: {clave, motivo, detalle, foto: {base64, tipo}} */
+function apiJustificar(token, datos) {
+  if (!datos.motivo) throw new Error('Elegí un motivo.');
+  if (!datos.detalle || String(datos.detalle).trim().length < 5) throw new Error('Escribí el detalle de la diferencia.');
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
-    var modelo = cargarModelo_();
-    if (!modelo.cfg.aprobacionesHabilitadas) throw new Error('Las aprobaciones todavía no están habilitadas (Config).');
-    if (datos.decision === 'RECHAZADO' && !datos.comentario) throw new Error('Para rechazar escribí un comentario.');
-    var h = hoja_(HOJAS.APROBACIONES);
-    var filas = [];
-    datos.claves.forEach(function (k) {
-      var r = resultadoDe_(modelo, k);
-      if (r.estado !== 'JUSTIFICADO' && r.estado !== 'APROBADO' && r.estado !== 'RECHAZADO') return;
+    var x = contexto_(token, 'justificar');
+    var r = resultadoDe_(x.cat, x.reg, datos.clave, x.cfg, x.exc);
+    if (!puede_(x.u, r.grupo)) throw new Error('No tenés asignado este artículo.');
+    if (['JUSTIFICAR', 'RECHAZADO', 'JUSTIFICADO'].indexOf(r.estado) < 0) throw new Error('Este artículo no está para justificar (' + r.estado + ').');
+    var evidencia = datos.foto && datos.foto.base64 ? guardarFoto_(x.cfg, datos.foto, r.grupo.a, r.grupo.m) : '';
+    var g = r.grupo;
+    hoja_(HOJAS.JUSTIFICACIONES).appendRow([nuevoId_('J'), ahora_(), g.a, "'" + g.m, r.evaluacion.diferencia, r.evaluacion.diferenciaValor,
+      datos.motivo, datos.detalle, evidencia, x.u.nombre + ' (' + x.u.legajo + ')', g.e]);
+    (x.reg.justificaciones[datos.clave] = x.reg.justificaciones[datos.clave] || []).push({ fecha: Date.now() + 1, motivo: datos.motivo });
+    actualizarResultados_([resultadoDe_(x.cat, x.reg, datos.clave, x.cfg, x.exc)]);
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function guardarFoto_(cfg, foto, almacen, material) {
+  if (!cfg.carpetaEvidencias) return '';
+  var nombre = almacen + '_' + material + '_' + Utilities.formatDate(new Date(), TZ, 'yyyyMMdd_HHmmss') + '.jpg';
+  var blob = Utilities.newBlob(Utilities.base64Decode(foto.base64), foto.tipo || 'image/jpeg', nombre);
+  return DriveApp.getFolderById(cfg.carpetaEvidencias).createFile(blob).getUrl();
+}
+
+function apiSubirFoto(token, foto, almacen, material) {
+  sesion_(token);
+  return guardarFoto_(leerConfig_(), foto, almacen || 'SIN', material || 'FOTO');
+}
+
+/* ---------- Avance (dashboard) ---------- */
+
+function apiAvance(token) {
+  var x = contexto_(token, 'avance');
+  var montos = x.u.permisos.indexOf('montos') >= 0;
+  var almacenes = {}, totales = { articulos: 0, contados: 0, aTotal: 0, aContados: 0, valorSap: 0, valorContado: 0 };
+  var estados = {}, diferencias = [], motivos = {};
+  var motivoTexto = {};
+  datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
+  resultadosVisibles_(x).forEach(function (r) {
+    var g = r.grupo;
+    var a = almacenes[g.a] = almacenes[g.a] || { almacen: g.a, descripcion: x.cat.descAlmacen[g.a] || '', articulos: 0, contados: 0,
+      estados: {}, valorSap: 0, valorContado: 0, difNeta: 0, difAbs: 0, aTotal: 0, aContados: 0 };
+    a.articulos++; totales.articulos++;
+    a.estados[r.estado] = (a.estados[r.estado] || 0) + 1;
+    estados[r.estado] = (estados[r.estado] || 0) + 1;
+    a.valorSap += g.v; totales.valorSap += g.v;
+    if (g.c === 'A') { a.aTotal++; totales.aTotal++; }
+    if (r.estado !== 'PENDIENTE') {
+      a.contados++; totales.contados++;
+      if (g.c === 'A') { a.aContados++; totales.aContados++; }
+      var vc = r.cantidadFisica * g.p;
+      a.valorContado += vc; totales.valorContado += vc;
+    }
+    if (r.evaluacion && r.evaluacion.diferencia !== 0 && r.estado !== 'EN CONTEO' && r.estado !== 'EN RECONTEO') {
+      a.difNeta += r.evaluacion.diferenciaValor; a.difAbs += Math.abs(r.evaluacion.diferenciaValor);
+      diferencias.push({ almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estado: r.estado, diferencia: r.evaluacion.diferencia,
+        valor: r.evaluacion.diferenciaValor });
+    }
+    if (r.justificacion && r.evaluacion) {
+      var mk = r.justificacion.motivo;
+      var mo = motivos[mk] = motivos[mk] || { motivo: mk, texto: motivoTexto[mk] || '', articulos: 0, valor: 0 };
+      mo.articulos++; mo.valor += Math.abs(r.evaluacion.diferenciaValor);
+    }
+  });
+  diferencias.sort(function (a, b) { return montos ? Math.abs(b.valor) - Math.abs(a.valor) : Math.abs(b.diferencia) - Math.abs(a.diferencia); });
+  var totalAbs = diferencias.reduce(function (s, d) { return s + Math.abs(d.valor); }, 0);
+  var acum = 0;
+  var pareto = diferencias.slice(0, 15).map(function (d) {
+    acum += Math.abs(d.valor);
+    d.pctAcumulado = totalAbs ? acum / totalAbs : 0;
+    if (!montos) { delete d.valor; delete d.pctAcumulado; }
+    return d;
+  });
+  var lista = Object.keys(almacenes).sort().map(function (k) {
+    var a = almacenes[k];
+    if (!montos) { delete a.valorSap; delete a.valorContado; delete a.difNeta; delete a.difAbs; }
+    return a;
+  });
+  if (!montos) { delete totales.valorSap; delete totales.valorContado; }
+  return {
+    actualizado: Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm'), montos: montos, totales: totales, estados: estados,
+    almacenes: lista, pareto: pareto, diferenciaAbs: montos ? totalAbs : null,
+    diferenciaNeta: montos ? diferencias.reduce(function (s, d) { return s + d.valor; }, 0) : null,
+    motivos: Object.keys(motivos).map(function (k) { var m = motivos[k]; if (!montos) delete m.valor; return m; })
+      .sort(function (a, b) { return b.articulos - a.articulos; })
+  };
+}
+
+/** Detalle de un almacén: artículos contados con diferencias, justificaciones y marbetes. */
+function apiDetalle(token, almacen) {
+  var x = contexto_(token, 'detalle');
+  return resultadosVisibles_(x, almacen).filter(function (r) { return r.estado !== 'PENDIENTE'; }).map(function (r) {
+    var g = r.grupo, e = r.evaluacion, j = r.justificacion;
+    return { clave: r.clave, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, clase: g.c, prioridad: g.o, estado: r.estado,
+      ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, diferencia: e ? e.diferencia : 0, diferenciaValor: e ? e.diferenciaValor : 0,
+      motivo: j ? j.motivo : '', detalle: j ? j.detalle : '', evidencia: j ? j.evidencia : '', marbetes: detalleMarbetes_(x, r.clave) };
+  }).sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
+}
+
+/* ---------- Aprobaciones: el jefe pre-aprueba, el gerente aprueba (con o sin pre-aprobación) ---------- */
+
+function apiAprobaciones(token) {
+  var u = sesion_(token);
+  if (u.permisos.indexOf('aprobar') < 0 && u.permisos.indexOf('preaprobar') < 0) throw new Error('Tu usuario no tiene permiso para esta acción.');
+  var x = contexto_(token);
+  var motivoTexto = {};
+  datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
+  var lista = resultadosVisibles_(x).filter(function (r) {
+    return ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'].indexOf(r.estado) >= 0;
+  }).map(function (r) {
+    var g = r.grupo, j = r.justificacion;
+    return { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, cantidadSap: g.q,
+      cantidadFisica: r.cantidadFisica, diferencia: r.evaluacion.diferencia, diferenciaValor: r.evaluacion.diferenciaValor,
+      motivo: j.motivo + ' ' + (motivoTexto[j.motivo] || ''), detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider,
+      estado: r.estado, decisiones: (r.decisiones || []).map(function (d) { return d.decision + ' · ' + d.aprobador + (d.comentario ? ': ' + d.comentario : ''); }) };
+  });
+  lista.sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
+  return { habilitadas: x.cfg.aprobacionesHabilitadas, rol: u.rol, lista: lista };
+}
+
+/** datos: {claves, decision: PREAPROBADO | APROBADO | RECHAZADO, comentario} */
+function apiAprobar(token, datos) {
+  var u = sesion_(token);
+  var puedeAprobar = u.permisos.indexOf('aprobar') >= 0, puedePre = u.permisos.indexOf('preaprobar') >= 0;
+  if (datos.decision === 'APROBADO' && !puedeAprobar) throw new Error('Solo gerencia o el analista aprueban.');
+  if (datos.decision === 'PREAPROBADO' && !puedePre) throw new Error('La pre-aprobación la hace el jefe.');
+  if (datos.decision === 'RECHAZADO' && !puedeAprobar && !puedePre) throw new Error('Tu usuario no tiene permiso para esta acción.');
+  if (['APROBADO', 'PREAPROBADO', 'RECHAZADO'].indexOf(datos.decision) < 0) throw new Error('Decisión inválida.');
+  if (datos.decision === 'RECHAZADO' && !datos.comentario) throw new Error('Para rechazar escribí un comentario.');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var x = contexto_(token);
+    if (!x.cfg.aprobacionesHabilitadas) throw new Error('Las aprobaciones todavía no están habilitadas (Config).');
+    var filas = [], cambiados = [];
+    (datos.claves || []).forEach(function (k) {
+      var r = resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc);
+      if (!puede_(u, r.grupo)) return;
+      var validos = datos.decision === 'PREAPROBADO' ? ['JUSTIFICADO'] : ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'];
+      if (u.rol === 'JEFE' && datos.decision === 'RECHAZADO') validos = ['JUSTIFICADO', 'PREAPROBADO'];
+      if (validos.indexOf(r.estado) < 0) return;
       var g = r.grupo;
-      filas.push([nuevoId_('A'), ahora_(), g.almacen, g.material, r.evaluacion.diferenciaValor, u.nombre, u.area,
-        datos.decision, datos.comentario || '', g.estado]);
+      filas.push([nuevoId_('A'), ahora_(), g.a, g.m, r.evaluacion.diferenciaValor, u.nombre, u.areaTexto || u.area, datos.decision,
+        datos.comentario || '', g.e, u.rol]);
+      (x.reg.decisiones[k] = x.reg.decisiones[k] || []).push({ fecha: Date.now() + 1, decision: datos.decision, aprobador: u.nombre, comentario: datos.comentario || '' });
+      cambiados.push(k);
     });
     if (filas.length) {
-      var r0 = h.getLastRow() + 1;
-      h.getRange(r0, 4, filas.length, 1).setNumberFormat('@');
-      h.getRange(r0, 1, filas.length, filas[0].length).setValues(filas);
-      var modelo2 = cargarModelo_();
-      datos.claves.forEach(function (k) { recalcularGrupo_(k, modelo2); });
+      var h = hoja_(HOJAS.APROBACIONES);
+      var ini = h.getLastRow() + 1;
+      h.getRange(ini, 4, filas.length, 1).setNumberFormat('@');
+      h.getRange(ini, 1, filas.length, 11).setValues(filas);
+      actualizarResultados_(cambiados.map(function (k) { return resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc); }));
     }
     return { registradas: filas.length };
   } finally {
@@ -392,42 +508,46 @@ function apiAprobar(token, datos) {
   }
 }
 
-/** Crea un marbete en blanco nuevo cuando se acabaron los impresos. Se escribe el número a mano en un marbete de papel. */
-function apiNuevoBlanco(token, almacen) {
-  var u = sesion_(token);
-  exigir_(u, 'contar');
-  if (!puedeAlmacen_(u, almacen)) throw new Error('No tenés asignado el almacén ' + almacen);
-  var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
-  try { return crearBlancos_(almacen, 1)[0].numero; } finally { lock.releaseLock(); }
+/* ---------- Impresión ---------- */
+
+/** Formularios pre-cargados (código, descripción, UMB, lote, cantidad vacía). clases: ['A','B'] ... */
+function apiFormularios(token, almacen, clases, copias) {
+  var x = contexto_(token, 'imprimir');
+  copias = Math.max(1, Math.min(5, Number(copias) || 1));
+  var out = [];
+  resultadosVisibles_(x, almacen).filter(function (r) { return !r.grupo.fueraSap && clases.indexOf(r.grupo.c) >= 0; })
+    .sort(function (a, b) { return a.grupo.o - b.grupo.o; })
+    .forEach(function (r) {
+      var g = r.grupo;
+      (g.l.length ? g.l : ['']).forEach(function (lote) {
+        for (var i = 0; i < copias; i++) out.push({ almacen: g.a, almacenDesc: x.cat.descAlmacen[g.a] || '', material: g.m, descripcion: g.d,
+          umb: g.u, lote: lote, estado: g.e, clase: g.c, prioridad: g.o });
+      });
+    });
+  return out;
 }
 
-/** Marbetes para imprimir de un almacén. tipo: 'LISTADO', 'BLANCO' o 'TODOS'. */
-function apiMarbetesImprimir(token, almacen, tipo, soloNoImpresos) {
-  var u = sesion_(token);
-  exigir_(u, 'imprimir');
-  if (!puedeAlmacen_(u, almacen)) throw new Error('No tenés asignado el almacén ' + almacen);
-  var modelo = cargarModelo_();
-  var desc = {};
-  leerAlmacenes_().forEach(function (a) { desc[a.codigo] = a.descripcion || ''; });
-  return modelo.marbetes.filter(function (m) {
-    return m.almacen === almacen && m.estadoMarbete !== 'ANULADO' && (tipo === 'TODOS' || m.tipo === tipo) &&
-      (!soloNoImpresos || !m.impreso);
+/** Marbetes generados por la app, para imprimir con la cantidad registrada. */
+function apiMarbetes(token, almacen, soloNoImpresos) {
+  var x = contexto_(token, 'imprimir');
+  return Object.keys(x.reg.marbetes).map(function (n) { return x.reg.marbetes[n]; }).filter(function (m) {
+    if (m.almacen !== almacen || m.anulado || (soloNoImpresos && m.impreso)) return false;
+    return puede_(x.u, grupoDe_(x.cat, claveResultado_(m.almacen, m.material, m.estado)));
   }).map(function (m) {
-    return { numero: m.numero, tipo: m.tipo, almacen: m.almacen, almacenDesc: desc[m.almacen], material: m.material,
-      descripcion: m.descripcion, lote: m.lote, umb: m.umb, estado: m.estado, clase: m.clase, prioridad: m.prioridad };
-  });
+    var info = x.cat.materiales[m.material] || {};
+    return { numero: m.numero, almacen: m.almacen, material: m.material, descripcion: info.d || m.descripcion || '', lote: m.lote,
+      tipoLote: m.tipoLote, estado: m.estado, cantidad: m.cantidad, umb: m.umb || info.u || '', ronda: m.ronda, nombre: m.nombre || m.legajo,
+      fecha: m.fecha ? Utilities.formatDate(new Date(m.fecha), TZ, 'yyyyMMdd') : '' };
+  }).sort(function (a, b) { return a.numero < b.numero ? -1 : 1; });
 }
 
 function apiMarcarImpresos(token, numeros) {
-  var u = sesion_(token);
-  exigir_(u, 'imprimir');
-  var modelo = cargarModelo_();
-  var h = hoja_(HOJAS.MARBETES);
+  var x = contexto_(token, 'imprimir');
+  var h = hoja_(HOJAS.REGISTRO);
   var fecha = ahora_();
-  numeros.forEach(function (n) {
-    var m = modelo.marbetePorNumero[String(n)];
-    if (m) h.getRange(m.fila, C_MARB.impreso + 1).setValue(fecha);
+  (numeros || []).forEach(function (n) {
+    var m = x.reg.marbetes[String(n)];
+    if (m) h.getRange(m.fila, C_REG.impreso + 1).setValue(fecha);
   });
-  return numeros.length;
+  return (numeros || []).length;
 }

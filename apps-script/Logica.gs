@@ -3,6 +3,7 @@
  */
 
 var UMB_MEDIDA = ['KG', 'G', 'L', 'M', 'M2', 'M3'];
+var ESTADOS_CERRADOS = ['JUSTIFICAR', 'JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'];
 
 function normalizarTexto_(v) {
   if (v === null || v === undefined) return '';
@@ -17,22 +18,45 @@ function num_(v) {
   return isNaN(n) ? 0 : n;
 }
 
+/** Código de material: sin espacios, en mayúsculas y sin los ceros de relleno de SAP (000000000017400017 -> 17400017). */
+function normalizarMaterial_(v) {
+  var t = normalizarTexto_(v).replace(/^C[OÓ]DIGO\s*:?\s*/, '').replace(/\s+/g, '');
+  if (/^\d+$/.test(t)) t = t.replace(/^0+(?=\d)/, '');
+  return t;
+}
+
 function claveResultado_(almacen, material, estado) {
-  return normalizarTexto_(almacen) + '|' + normalizarTexto_(material) + '|' + (estado || 'Libre');
+  return normalizarTexto_(almacen) + '|' + normalizarMaterial_(material) + '|' + (estado || 'Libre');
+}
+
+function partirClave_(clave) {
+  var p = clave.split('|');
+  return { almacen: p[0], material: p[1], estado: p[2] || 'Libre' };
+}
+
+/** Área que cuenta un grupo: Calidad cuenta el stock en Calidad y Bloqueado de cualquier almacén. */
+function areaDeGrupo_(almacen, estado, areaPorAlmacen) {
+  if (estado && estado !== 'Libre') return 'Calidad';
+  return (areaPorAlmacen && areaPorAlmacen[almacen]) || 'Producción';
+}
+
+/** Lleva el texto del área de un usuario a Logística, Producción, Calidad o vacío. */
+function normalizarArea_(v) {
+  var t = normalizarTexto_(v);
+  if (!t) return '';
+  if (t.indexOf('LOG') >= 0 || t.indexOf('SUPPLY') >= 0) return 'Logística';
+  if (t.indexOf('PROD') >= 0) return 'Producción';
+  if (t.indexOf('CAL') >= 0) return 'Calidad';
+  return '';
 }
 
 /**
- * Convierte filas de la MB52 en objetivos por almacén + material + estado de stock.
- * filas: objetos {material, descripcion, almacen, umb, lote, libre, valorLibre, calidad, valorCalidad, bloqueado, valorBloqueado}
+ * Agrupa las filas de la MB52 por almacén + material + estado de stock.
+ * filas: {material, descripcion, almacen, umb, lote, libre, valorLibre, calidad, valorCalidad, bloqueado, valorBloqueado}
  */
 function agruparStock_(filas) {
   var mapa = {};
-  var lotes = {};
-  var estados = [
-    ['Libre', 'libre', 'valorLibre'],
-    ['Calidad', 'calidad', 'valorCalidad'],
-    ['Bloqueado', 'bloqueado', 'valorBloqueado']
-  ];
+  var estados = [['Libre', 'libre', 'valorLibre'], ['Calidad', 'calidad', 'valorCalidad'], ['Bloqueado', 'bloqueado', 'valorBloqueado']];
   filas.forEach(function (f) {
     estados.forEach(function (e) {
       var cant = num_(f[e[1]]);
@@ -40,35 +64,28 @@ function agruparStock_(filas) {
       if (cant === 0 && valor === 0) return;
       var k = claveResultado_(f.almacen, f.material, e[0]);
       if (!mapa[k]) {
-        mapa[k] = {
-          clave: k, almacen: normalizarTexto_(f.almacen), material: normalizarTexto_(f.material),
-          descripcion: f.descripcion, umb: f.umb, estado: e[0], cantidad: 0, valor: 0
-        };
-        lotes[k] = [];
+        mapa[k] = { clave: k, almacen: normalizarTexto_(f.almacen), material: normalizarMaterial_(f.material),
+          descripcion: f.descripcion, umb: f.umb, estado: e[0], cantidad: 0, valor: 0, lotes: [] };
       }
       mapa[k].cantidad += cant;
       mapa[k].valor += valor;
-      lotes[k].push({ lote: f.lote || '', cantidad: cant });
+      if (cant !== 0) mapa[k].lotes.push({ lote: normalizarTexto_(f.lote), cantidad: cant });
     });
   });
-  var lista = Object.keys(mapa).map(function (k) {
+  return Object.keys(mapa).map(function (k) {
     var o = mapa[k];
     o.precio = o.cantidad ? o.valor / o.cantidad : 0;
-    o.lotes = lotes[k];
     return o;
   });
-  return lista;
 }
 
 /**
- * Clasificación ABC por valor dentro de cada almacén y prioridad de conteo.
- * Un artículo es A si el acumulado ANTES de él es menor al corte A (así el primero siempre es A).
+ * ABC por valor total del artículo dentro de cada almacén (suma de todos sus lotes).
+ * Es A si el acumulado ANTES de él es menor al corte A (así el primero siempre es A).
  */
 function clasificarABC_(objetivos, corteA, corteB) {
   var porAlmacen = {};
-  objetivos.forEach(function (o) {
-    (porAlmacen[o.almacen] = porAlmacen[o.almacen] || []).push(o);
-  });
+  objetivos.forEach(function (o) { (porAlmacen[o.almacen] = porAlmacen[o.almacen] || []).push(o); });
   Object.keys(porAlmacen).forEach(function (alm) {
     var lista = porAlmacen[alm];
     lista.sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); });
@@ -88,7 +105,6 @@ function clasificarABC_(objetivos, corteA, corteB) {
   return objetivos;
 }
 
-/** Tolerancia % aplicable a un artículo. */
 function toleranciaPara_(clase, umb, cfg, excepcion) {
   if (excepcion && excepcion.tolerancia !== '' && excepcion.tolerancia !== null && excepcion.tolerancia !== undefined) {
     return num_(excepcion.tolerancia);
@@ -98,9 +114,7 @@ function toleranciaPara_(clase, umb, cfg, excepcion) {
   return base;
 }
 
-/**
- * Evalúa una diferencia. Devuelve {dentro, diferencia, diferenciaPct, diferenciaValor, tolerancia, regla}
- */
+/** Evalúa una diferencia. Devuelve {dentro, diferencia, diferenciaPct, diferenciaValor, tolerancia, regla}. */
 function evaluarDiferencia_(p, cfg, excepcion) {
   var sap = num_(p.cantidadSap);
   var fisico = num_(p.cantidadFisica);
@@ -112,7 +126,6 @@ function evaluarDiferencia_(p, cfg, excepcion) {
     ? num_(excepcion.minimo) : cfg.montoMinimo;
   var pct = sap ? dif / sap : (fisico ? 1 : 0);
   var r = { diferencia: dif, diferenciaPct: pct, diferenciaValor: difValor, tolerancia: tol };
-
   if (dif === 0) { r.dentro = true; r.regla = 'Sin diferencia'; return r; }
   if (Math.abs(difValor) >= cfg.montoSiempre) { r.dentro = false; r.regla = 'Supera monto máximo'; return r; }
   if (sap === 0 && precio === 0) { r.dentro = false; r.regla = 'Sin stock en SAP y sin precio'; return r; }
@@ -124,79 +137,95 @@ function evaluarDiferencia_(p, cfg, excepcion) {
 }
 
 /**
- * Estado de un almacén+material+estado a partir de sus marbetes y conteos.
- * marbetes: [{numero}] activos del grupo
- * conteos: [{marbete, ronda, cantidad, fecha}] del grupo
- * Devuelve {estado, ronda, cantidadFisica, completo, evaluacion}
+ * Estado de un artículo (almacén + material + estado de stock).
+ * Un artículo puede tener varios marbetes (uno por posición y lote) y no se sabe de antemano cuántos.
+ *  - Si lo contado está dentro de tolerancia: OK (se reevalúa si aparece otro marbete).
+ *  - Si lo contado supera a SAP fuera de tolerancia: reconteo enseguida (más marbetes solo suman).
+ *  - Si falta cantidad: queda EN CONTEO hasta que se cierre el artículo ("no hay más posiciones") o el almacén.
+ * conteos: [{ronda, cantidad, fecha}] sin anulados. cierres: {ronda: true}.
+ * justificaciones / decisiones: listas con {fecha (ms)}; decisiones con {decision}.
  */
-function derivarResultado_(grupo, marbetes, conteos, justificacion, aprobacion, cfg, excepcion) {
-  var ultimo = {};
-  var rondaMax = 0;
+function derivarResultado_(grupo, conteos, cierres, justificaciones, decisiones, cfg, excepcion) {
+  cierres = cierres || {};
+  var ronda = conteos.reduce(function (s, c) { return Math.max(s, c.ronda); }, 0);
+  Object.keys(cierres).forEach(function (k) { if (cierres[k]) ronda = Math.max(ronda, Number(k)); });
+  var r = { ronda: ronda, cantidadFisica: 0, marbetes: 0, evaluacion: null, completo: false };
+  if (!ronda) { r.estado = 'PENDIENTE'; return r; }
   conteos.forEach(function (c) {
-    var u = ultimo[c.marbete];
-    if (!u || c.ronda > u.ronda || (c.ronda === u.ronda && c.orden > u.orden)) ultimo[c.marbete] = c;
-    if (c.ronda > rondaMax) rondaMax = c.ronda;
+    if (c.ronda === ronda) { r.cantidadFisica += num_(c.cantidad); r.marbetes++; }
   });
-  var r = { ronda: rondaMax, cantidadFisica: 0, completo: false, evaluacion: null };
-  if (!conteos.length) {
-    r.estado = marbetes.length ? 'PENDIENTE' : 'NO CONTADO';
-    return r;
-  }
-  var faltan = marbetes.filter(function (m) {
-    return !ultimo[m.numero] || ultimo[m.numero].ronda < rondaMax;
-  });
-  Object.keys(ultimo).forEach(function (k) { r.cantidadFisica += num_(ultimo[k].cantidad); });
   r.cantidadFisica = Math.round(r.cantidadFisica * 1e6) / 1e6;
-  if (faltan.length) {
-    r.estado = rondaMax > 1 ? 'RECONTAR' : 'EN CONTEO';
-    r.faltan = faltan.map(function (m) { return m.numero; });
+  r.completo = !!cierres[ronda];
+  var e = r.evaluacion = evaluarDiferencia_({
+    cantidadSap: grupo.cantidad, cantidadFisica: r.cantidadFisica, precio: grupo.precio, clase: grupo.clase, umb: grupo.umb
+  }, cfg, excepcion);
+  if (e.dentro) { r.estado = 'OK'; return r; }
+  if (!r.completo && r.cantidadFisica < num_(grupo.cantidad)) {
+    r.estado = ronda > 1 ? 'EN RECONTEO' : 'EN CONTEO';
     return r;
   }
-  r.completo = true;
-  r.evaluacion = evaluarDiferencia_({
-    cantidadSap: grupo.cantidad, cantidadFisica: r.cantidadFisica, precio: grupo.precio,
-    clase: grupo.clase, umb: grupo.umb
-  }, cfg, excepcion);
-  if (r.evaluacion.dentro) { r.estado = 'OK'; return r; }
-  if (rondaMax < cfg.conteosAntesDeJustificar) { r.estado = 'RECONTAR'; r.rondaRequerida = rondaMax + 1; return r; }
-  if (!justificacion) { r.estado = 'JUSTIFICAR'; return r; }
-  if (!aprobacion) { r.estado = 'JUSTIFICADO'; return r; }
-  r.estado = aprobacion.decision === 'APROBADO' ? 'APROBADO' : 'RECHAZADO';
+  if (ronda < cfg.conteosAntesDeJustificar) { r.estado = 'RECONTAR'; r.rondaRequerida = ronda + 1; return r; }
+  var ultimaJ = (justificaciones || []).reduce(function (m, j) { return !m || j.fecha >= m.fecha ? j : m; }, null);
+  if (!ultimaJ) { r.estado = 'JUSTIFICAR'; return r; }
+  r.justificacion = ultimaJ;
+  var posteriores = (decisiones || []).filter(function (d) { return d.fecha >= ultimaJ.fecha; })
+    .sort(function (a, b) { return a.fecha - b.fecha; });
+  var ultima = posteriores[posteriores.length - 1];
+  r.decisiones = posteriores;
+  r.estado = ultima ? ultima.decision : 'JUSTIFICADO';
   return r;
 }
 
+/** Ronda en la que se cuenta ahora un artículo. */
+function rondaParaContar_(r) {
+  if (r.estado === 'RECONTAR') return r.rondaRequerida;
+  return Math.max(r.ronda || 0, 1);
+}
+
 /**
- * Lee un QR. Marbete propio: "MB|100001". Etiqueta de material: "material,cantidad,lote,fecha".
+ * Lee el texto de un QR. Acepta las etiquetas de planta ("585A7071,150,261127M,20261127"),
+ * solo el código ("000000000017400017") y los formularios de la app ("585A7071,,261127M,").
  */
 function interpretarQR_(texto) {
   var t = String(texto || '').trim();
-  var m = t.match(/^MB\|(\d+)$/i);
-  if (m) return { tipo: 'MARBETE', numero: m[1] };
-  if (/^\d{5,8}$/.test(t)) return { tipo: 'MARBETE', numero: t };
-  var partes = t.split(',');
-  if (partes.length >= 3 && partes[0].trim()) {
-    return {
-      tipo: 'ETIQUETA', material: normalizarTexto_(partes[0]),
-      cantidad: num_(partes[1]), lote: normalizarTexto_(partes[2]), fecha: (partes[3] || '').trim()
-    };
-  }
-  return { tipo: 'DESCONOCIDO', texto: t };
+  var partes = t.split(/[,;|\t\r\n]/).map(function (p) { return p.replace(/^[A-Za-zÁÉÍÓÚáéíóú .]+:\s*/, '').trim(); });
+  var material = normalizarMaterial_(partes[0]);
+  if (!material) return { tipo: 'DESCONOCIDO', texto: t };
+  return { tipo: 'ETIQUETA', material: material, cantidad: partes[1] || '', lote: normalizarTexto_(partes[2] || ''),
+    fecha: partes[3] || '', partes: partes.slice(1).map(normalizarTexto_) };
 }
 
-/** Reparte la cantidad física aprobada por lote para la carga en SAP. */
-function repartirPorLote_(grupo, conteosUltimos) {
+/**
+ * Clasifica el lote elegido para un artículo.
+ * lotesAlmacen: lotes con stock SAP en ese almacén+material+estado. lotesMaterial: lotes del material en cualquier almacén.
+ * Devuelve SAP, OTRO_ALMACEN, SIN_LOTE, NO_APLICA (material sin lotes) o INVALIDO.
+ */
+function tipoDeLote_(lote, lotesAlmacen, lotesMaterial) {
+  lote = normalizarTexto_(lote);
+  var conLote = (lotesMaterial || []).some(function (l) { return l; });
+  if (!conLote) return 'NO_APLICA';
+  if (!lote) return 'SIN_LOTE';
+  if ((lotesAlmacen || []).indexOf(lote) >= 0) return 'SAP';
+  if ((lotesMaterial || []).indexOf(lote) >= 0) return 'OTRO_ALMACEN';
+  return 'INVALIDO';
+}
+
+/** Cantidad física por lote (última ronda) para la carga en SAP. */
+function repartirPorLote_(lotesSap, conteosRonda) {
   var porLote = {};
-  (grupo.lotes || []).forEach(function (l) { porLote[l.lote] = 0; });
-  conteosUltimos.forEach(function (c) {
-    porLote[c.lote || ''] = (porLote[c.lote || ''] || 0) + num_(c.cantidad);
+  (lotesSap || []).forEach(function (l) { porLote[l] = 0; });
+  conteosRonda.forEach(function (c) { porLote[c.lote || ''] = (porLote[c.lote || ''] || 0) + num_(c.cantidad); });
+  return Object.keys(porLote).map(function (l) {
+    var tipo = conteosRonda.filter(function (c) { return (c.lote || '') === l; }).map(function (c) { return c.tipoLote; })[0] || 'SAP';
+    return { lote: l, cantidad: Math.round(porLote[l] * 1e6) / 1e6, tipoLote: tipo };
   });
-  return Object.keys(porLote).map(function (l) { return { lote: l, cantidad: Math.round(porLote[l] * 1e6) / 1e6 }; });
 }
 
 if (typeof module !== 'undefined') {
   module.exports = {
     agruparStock_: agruparStock_, clasificarABC_: clasificarABC_, evaluarDiferencia_: evaluarDiferencia_,
     derivarResultado_: derivarResultado_, interpretarQR_: interpretarQR_, toleranciaPara_: toleranciaPara_,
-    repartirPorLote_: repartirPorLote_, claveResultado_: claveResultado_, num_: num_
+    repartirPorLote_: repartirPorLote_, claveResultado_: claveResultado_, num_: num_, normalizarMaterial_: normalizarMaterial_,
+    tipoDeLote_: tipoDeLote_, areaDeGrupo_: areaDeGrupo_, normalizarArea_: normalizarArea_, rondaParaContar_: rondaParaContar_
   };
 }

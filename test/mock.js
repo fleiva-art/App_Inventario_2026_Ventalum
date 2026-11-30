@@ -1,0 +1,70 @@
+// Entorno simulado de Google (Sheets, caché, propiedades) para probar el código Apps Script con Node.
+const fs = require('fs'), path = require('path'), vm = require('vm');
+function crearEntorno(datos) {
+function Hoja(nombre, filas) { this.nombre = nombre; this.d = filas.map(r => r.slice()); this.max = Math.max(1000, this.d.length); }
+const cadena = { setFontWeight() { return cadena; }, setBackground() { return cadena; }, setFontColor() { return cadena; }, setNumberFormat() { return cadena; } };
+Hoja.prototype = {
+  getLastRow() { for (let i = this.d.length - 1; i >= 0; i--) if (this.d[i] && this.d[i].some(v => v !== '' && v !== null && v !== undefined)) return i + 1; return 0; },
+  getLastColumn() { return Math.max(1, ...this.d.map(r => { let k = (r || []).length; while (k > 0 && (r[k - 1] === '' || r[k - 1] === undefined)) k--; return k; })); },
+  getMaxRows() { return Math.max(this.max, this.d.length); },
+  insertRowsAfter(_, n) { this.max += n; },
+  setFrozenRows() {},
+  appendRow(v) { const r = this.getLastRow(); this.d[r] = v.map(x => typeof x === 'string' && x[0] === "'" ? x.slice(1) : x); },
+  getRange(a, b, c, e) {
+    const h = this;
+    if (typeof a === 'string') { const m = a.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/); const col = s => s.charCodeAt(0) - 64; return h.getRange(+m[2], col(m[1]), +m[4] - +m[2] + 1, col(m[3]) - col(m[1]) + 1); }
+    const fil = a, co = b, nf = c || 1, nc = e || 1;
+    const rango = Object.assign(Object.create(cadena), {
+      getValues() { const out = []; for (let i = 0; i < nf; i++) { const r = h.d[fil - 1 + i] || []; out.push(Array.from({ length: nc }, (_, j) => r[co - 1 + j] === undefined ? '' : r[co - 1 + j])); } return out; },
+      setValues(v) { for (let i = 0; i < nf; i++) { h.d[fil - 1 + i] = h.d[fil - 1 + i] || []; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = v[i][j]; } return rango; },
+      setValue(v) { return rango.setValues([[v]]); },
+      clearContent() { for (let i = 0; i < nf; i++) { if (!h.d[fil - 1 + i]) continue; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = ''; } return rango; }
+    });
+    return rango;
+  }
+};
+const alm = ['ALG1', 'ALG2', 'PTE1', 'PTE2'];
+const almacenes = [...new Set(datos.stock.map(s => s.almacen))].sort();
+const HD = {
+  'Config': [['Parámetros'], [''], ['Parámetro', 'Valor'], ['Corte clase A (% del valor acumulado)', 0.8], ['Corte clase B (% del valor acumulado)', 0.95],
+    ['Tolerancia clase A', 0.01], ['Tolerancia clase B', 0.03], ['Tolerancia clase C', 0.05], ['Tolerancia adicional KG, L, M, M2', 0.02],
+    ['Diferencia mínima para reconteo ($)', 50000], ['Diferencia que siempre pide reconteo ($)', 1000000], ['Conteos antes de justificar', 2],
+    ['Aprobaciones habilitadas', 'NO'], ['Centro SAP', '1000']],
+  'Usuarios': [['Legajo', 'Nombre', 'Rol', 'Área', 'Almacenes asignados', 'PIN', 'Activo', 'Reporta a (legajo)'],
+    ['9001', 'Analista', 'ANALISTA', 'PCP', 'TODOS', '1234', 'SI', ''],
+    ['9002', 'Gerente SC', 'GERENTE', 'Supply Chain', 'TODOS', '1234', 'SI', ''],
+    ['9010', 'Jefe Logística', 'JEFE', 'Logística', '', '1234', 'SI', '9002'],
+    ['700', 'Líder ALG2', 'LIDER', 'Logística', 'ALG2', '1234', 'SI', '9010'],
+    ['523', 'Operario A', 'OPERARIO', '', '', '1234', 'SI', '700'],
+    ['524', 'Operario B', 'OPERARIO', '', '', '1234', 'SI', '700'],
+    ['800', 'Calidad', 'OPERARIO', 'Calidad', '', '1234', 'SI', ''],
+    ['9003', 'Gerente Producción', 'GERENTE', 'Producción', '', '1234', 'SI', '']],
+  'Almacenes': [['Almacén', 'Descripción', 'Planta', 'Tipo', 'Líder responsable', 'Incluir en conteo', 'Área']].concat(
+    almacenes.map(a => [a, '', '', 'Interno', '', 'SI', alm.includes(a) ? 'Logística' : 'Producción'])),
+  'Motivos': [['Código', 'Motivo'], ['M01', 'Error de conteo'], ['M02', 'Consumo no notificado']],
+  'Stock SAP': [['h']].concat(datos.stock.map(s => [s.material, '1000', s.descripcion, s.almacen, s.umb, s.lote, s.libre, 'ARS', s.valorLibre, 0, 0, s.calidad, s.valorCalidad, 0, 0, s.bloqueado, s.valorBloqueado, 0, 0])),
+  'Excepciones': [['Almacén', 'Material', 'Tol', 'Min', 'Obs']],
+  'Objetivos': [['h']], 'Resultados': [['h']], 'Justificaciones': [['h']], 'Aprobaciones': [['h']], 'Ajuste SAP': [['h']],
+  'Simulación 2025': [['h']].concat(datos.sim.map(s => ['x', s.almacen, s.material, s.lote, s.estado, s.cantidad, '523']))
+};
+const hojas = {}; Object.keys(HD).forEach(k => hojas[k] = new Hoja(k, HD[k]));
+const alertas = [], cache = {}, props = {};
+const ss = { getSheetByName: n => hojas[n], getId: () => 'X', insertSheet: n => (hojas[n] = new Hoja(n, [])) };
+const ctx = {
+  console, Math, Date, JSON, String, Number, Object, Array, isNaN,
+  SpreadsheetApp: { getActiveSpreadsheet: () => ss, openById: () => ss,
+    getUi: () => ({ alert: (...a) => { alertas.push(a.slice(0, 2).join(': ')); return 'YES'; }, Button: { YES: 'YES' }, ButtonSet: {} }),
+    getActive: () => ({ toast: () => {} }) },
+  CacheService: { getScriptCache: () => ({ get: k => cache[k] || null, put: (k, v) => { cache[k] = v; }, remove: k => { delete cache[k]; },
+    putAll: m => Object.assign(cache, m), getAll: ks => Object.fromEntries(ks.filter(k => k in cache).map(k => [k, cache[k]])) }) },
+  LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+  PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
+  Utilities: { formatDate: d => d.toISOString().slice(0, 10).replace(/-/g, ''), getUuid: () => 'tok' + Math.random(), base64Decode: () => [], newBlob: () => ({}) },
+  ContentService: { createTextOutput: t => ({ setMimeType: () => t }), MimeType: { JSON: 'json' } },
+  module: undefined
+};
+vm.createContext(ctx);
+['Logica.gs', 'Config.gs', 'Resultados.gs', 'Preparar.gs', 'Api.gs'].forEach(f => vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script', f), 'utf8'), ctx, { filename: f }));
+  return { ctx, hojas, alertas, cache };
+}
+module.exports = { crearEntorno };

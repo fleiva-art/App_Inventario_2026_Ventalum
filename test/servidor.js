@@ -1,0 +1,22 @@
+// Servidor local para probar la pantalla contra el backend simulado.
+// Uso: node test/servidor.js <datos2025.json> [puerto]
+const http = require('http'), fs = require('fs'), path = require('path');
+const datos = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const { ctx } = require('./mock').crearEntorno(datos);
+ctx.menuPrepararInventario();
+if (process.env.SIMULAR) ctx.menuSimular2025();
+const dist = path.join(__dirname, '../dist');
+const tipos = { '.html': 'text/html', '.js': 'application/javascript' };
+http.createServer((req, res) => {
+  if (req.method === 'POST') {
+    let body = '';
+    req.on('data', c => body += c);
+    req.on('end', () => { res.setHeader('Content-Type', 'application/json'); res.end(ctx.doPost({ postData: { contents: body } })); });
+    return;
+  }
+  if (req.url === '/config.js') { res.end("window.API_URL = '/api';"); return; }
+  const f = path.join(dist, req.url === '/' ? 'index.html' : req.url.split('?')[0]);
+  if (!fs.existsSync(f)) { res.statusCode = 404; res.end(); return; }
+  res.setHeader('Content-Type', tipos[path.extname(f)] || 'text/plain');
+  res.end(fs.readFileSync(f));
+}).listen(Number(process.argv[3] || 8787), () => console.log('Servidor listo'));
