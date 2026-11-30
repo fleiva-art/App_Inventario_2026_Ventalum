@@ -2,7 +2,7 @@
 // Uso: node test/servidor.js <datos2025.json> [puerto]
 const http = require('http'), fs = require('fs'), path = require('path');
 const datos = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-const { ctx } = require('./mock').crearEntorno(datos);
+const { ctx, hojas } = require('./mock').crearEntorno(datos);
 ctx.menuPrepararInventario();
 if (process.env.SIMULAR) ctx.menuSimular2025();
 if (process.env.DEMO) {
@@ -12,6 +12,7 @@ if (process.env.DEMO) {
   const motivos = ['M01', 'M02', 'M01', 'M01', 'M02'];
   ctx.apiUrgente(an).justificar.forEach((x, i) => ctx.apiJustificar(an, { clave: x.clave, motivo: motivos[i % motivos.length],
     detalle: i % 2 ? 'Consumo de producción sin notificar la semana del 30/11' : 'Se contaron cajas en lugar de unidades en la primera ronda' }));
+  hojas['Config'].d.find(f => f[0] === 'Aprobaciones habilitadas')[1] = 'SI';
 }
 const dist = path.join(__dirname, '../dist');
 const tipos = { '.html': 'text/html', '.js': 'application/javascript' };
