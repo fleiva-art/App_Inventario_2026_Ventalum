@@ -4,7 +4,14 @@
 // Uso: node tools/build.js [URL_DEL_SERVICIO]
 const fs = require('fs'), path = require('path');
 const raiz = path.join(__dirname, '..');
-const html = fs.readFileSync(path.join(raiz, 'web/index.html'), 'utf8');
+let html = fs.readFileSync(path.join(raiz, 'web/index.html'), 'utf8');
+// Logo: si existe web/logo.png, .jpg o .svg se incrusta en la página (sirve igual dentro de Google y en GitHub Pages).
+const tiposLogo = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml' };
+const logo = Object.keys(tiposLogo).map(e => path.join(raiz, 'web/logo.' + e)).find(f => fs.existsSync(f));
+if (logo) {
+  const datos = 'data:' + tiposLogo[path.extname(logo).slice(1)] + ';base64,' + fs.readFileSync(logo).toString('base64');
+  html = html.replace("var LOGO_SRC = '';", "var LOGO_SRC = '" + datos + "';");
+}
 const bloque = /<!--LIBS-->[\s\S]*?<!--\/LIBS-->/;
 if (!bloque.test(html)) throw new Error('No se encontró el bloque LIBS');
 const cdn = '<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>\n' +
@@ -18,4 +25,4 @@ fs.readdirSync(path.join(raiz, 'web/lib')).forEach(f => fs.copyFileSync(path.joi
 const url = process.argv[2] || (fs.readFileSync(path.join(raiz, 'web/config.js'), 'utf8').match(/API_URL = '([^']*)'/) || [])[1] || '';
 fs.writeFileSync(path.join(dist, 'config.js'), "window.API_URL = '" + url + "';\n");
 fs.writeFileSync(path.join(dist, '.nojekyll'), '');
-console.log('apps-script/Index.html y dist/ generados. API_URL =', url || '(vacía)');
+console.log('apps-script/Index.html y dist/ generados. API_URL =', url || '(vacía)', '· Logo:', logo ? path.basename(logo) : 'no hay (poner web/logo.png)');

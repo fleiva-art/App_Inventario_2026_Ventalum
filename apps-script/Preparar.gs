@@ -188,34 +188,65 @@ function menuBorrarRegistros() {
   ui.alert('Registros borrados.');
 }
 
-/** Lista para cargar en SAP: cantidad física por lote de la última ronda de cada artículo aprobado. */
+/**
+ * Lista para cargar en SAP con la MI10: cantidad física por lote (última ronda) de cada artículo aprobado.
+ * Se arma en grupos de hasta N líneas (un documento MI10 por grupo), separados por almacén, estado de stock
+ * y tipo: CANTIDAD (cantidad mayor a 0) o CERO (recuento cero, que usa otro script).
+ * Las líneas con lote de otro almacén o sin lote quedan en el grupo REVISAR: primero hay que hacer el traslado.
+ */
 function menuGenerarAjuste() {
+  asegurarEstructura_();
   var cat = catalogo_(), reg = cargarRegistros_(), cfg = leerConfig_(), exc = leerExcepciones_();
   var proveedores = {};
   leerAlmacenes_().forEach(function (a) { if (normalizarTexto_(a.tipo) === 'PROVEEDOR') proveedores[a.codigo] = true; });
-  var filas = [];
+  var lineas = [], noAprobados = 0;
   todasLasClaves_(cat, reg).forEach(function (k) {
     var r = resultadoDe_(cat, reg, k, cfg, exc);
+    if (['JUSTIFICAR', 'JUSTIFICADO', 'PREAPROBADO', 'RECHAZADO'].indexOf(r.estado) >= 0) noAprobados++;
     var ajustar = r.estado === 'APROBADO' || (cfg.ajustarDentroTolerancia && r.estado === 'OK' && r.evaluacion && r.evaluacion.diferencia !== 0);
     if (!ajustar) return;
-    var g = r.grupo;
+    var g = r.grupo, prov = proveedores[g.a];
     var ronda = (reg.porClave[k] || []).filter(function (c) { return c.ronda === r.ronda; });
-    var prov = proveedores[g.a];
     repartirPorLote_(g.l, ronda).forEach(function (l) {
-      var msg = l.tipoLote === 'OTRO_ALMACEN' ? 'Lote de otro almacén: hacer traslado antes del ajuste'
-        : l.tipoLote === 'SIN_LOTE' ? 'Contado sin lote: definir lote y trasladar antes del ajuste' : '';
-      filas.push([g.m, cfg.centro, prov ? '' : g.a, l.lote, prov ? 'O' : (g.e === 'Libre' ? '' : g.e), prov ? g.a : '', l.cantidad, g.u, '',
-        msg ? 'REVISAR' : 'PENDIENTE', msg]);
+      var msg = l.tipoLote === 'OTRO_ALMACEN' ? 'Lote de otro almacén: hacer el traslado y volver a generar'
+        : l.tipoLote === 'SIN_LOTE' ? 'Contado sin lote: definir lote, trasladar y volver a generar' : '';
+      lineas.push({ almacen: g.a, estado: g.e, material: g.m, lote: l.lote, cantidad: l.cantidad, umb: g.u, prov: prov, msg: msg,
+        tipo: msg ? 'REVISAR' : (l.cantidad > 0 ? 'CANTIDAD' : 'CERO') });
     });
   });
+  lineas.sort(function (a, b) {
+    var ka = [a.tipo === 'REVISAR' ? 'Z' : 'A', a.almacen, a.estado, a.tipo, a.material, a.lote].join('|');
+    var kb = [b.tipo === 'REVISAR' ? 'Z' : 'A', b.almacen, b.estado, b.tipo, b.material, b.lote].join('|');
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  var contador = {}, enGrupo = {}, filas = [];
+  lineas.forEach(function (l) {
+    var grupo = 'REVISAR';
+    if (l.tipo !== 'REVISAR') {
+      var base = l.almacen + '-' + l.estado.charAt(0) + '-' + (l.tipo === 'CERO' ? '0' : 'C');
+      var n = enGrupo[base] || 0;
+      if (n % cfg.lineasPorDocumento === 0) contador[base] = (contador[base] || 0) + 1;
+      enGrupo[base] = n + 1;
+      grupo = base + '-' + String(contador[base]).padStart(2, '0');
+    }
+    filas.push([grupo, l.tipo, cfg.centro, l.prov ? '' : l.almacen, l.estado, l.material, l.lote, l.cantidad, l.umb,
+      l.prov ? 'O' : '', l.prov ? l.almacen : '', '', l.tipo === 'REVISAR' ? 'REVISAR' : 'PENDIENTE', l.msg]);
+  });
   var h = hoja_(HOJAS.AJUSTE);
-  if (h.getLastRow() > 1) h.getRange(2, 1, h.getLastRow() - 1, 11).clearContent();
+  var ancho = ENCABEZADOS[HOJAS.AJUSTE].length;
+  if (h.getLastRow() > 1) h.getRange(2, 1, h.getLastRow() - 1, Math.max(ancho, h.getLastColumn())).clearContent();
   if (filas.length) {
-    h.getRange(2, 1, filas.length, 1).setNumberFormat('@');
-    h.getRange(2, 4, filas.length, 1).setNumberFormat('@');
-    h.getRange(2, 1, filas.length, 11).setValues(filas);
+    h.getRange(2, 6, filas.length, 2).setNumberFormat('@');
+    h.getRange(2, 1, filas.length, ancho).setValues(filas);
   }
-  var revisar = filas.filter(function (f) { return f[9] === 'REVISAR'; }).length;
-  SpreadsheetApp.getUi().alert('Ajuste SAP', filas.length + ' líneas generadas.' + (revisar ? '\n' + revisar + ' para revisar (lote de otro almacén o sin lote).' : ''),
+  var grupos = {};
+  filas.forEach(function (f) { if (f[0] !== 'REVISAR') grupos[f[0]] = true; });
+  var revisar = filas.filter(function (f) { return f[0] === 'REVISAR'; }).length;
+  SpreadsheetApp.getUi().alert('Ajuste SAP',
+    filas.length + ' líneas en ' + Object.keys(grupos).length + ' documentos MI10 (hasta ' + cfg.lineasPorDocumento + ' líneas cada uno).' +
+    '\nCon cantidad: ' + filas.filter(function (f) { return f[1] === 'CANTIDAD'; }).length +
+    ' · Recuento cero: ' + filas.filter(function (f) { return f[1] === 'CERO'; }).length +
+    (revisar ? '\nPara revisar antes (traslados): ' + revisar : '') +
+    (noAprobados ? '\n\nAtención: ' + noAprobados + ' artículos con diferencia todavía no están aprobados y no se incluyeron.' : ''),
     SpreadsheetApp.getUi().ButtonSet.OK);
 }

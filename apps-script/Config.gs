@@ -21,8 +21,8 @@ var ENCABEZADOS = {
     'Líder', 'Estado stock'],
   'Aprobaciones': ['ID', 'Fecha y hora', 'Almacén', 'Material', 'Diferencia $', 'Aprobador', 'Área', 'Decisión', 'Comentario',
     'Estado stock', 'Rol'],
-  'Ajuste SAP': ['Material', 'Centro', 'Almacén', 'Lote', 'Stock especial', 'Proveedor', 'Cantidad física', 'UMB', 'Doc. inventario',
-    'Estado carga', 'Mensaje']
+  'Ajuste SAP': ['Grupo', 'Tipo', 'Centro', 'Almacén', 'Estado stock', 'Material', 'Lote', 'Cantidad física', 'UMB', 'Stock especial',
+    'Proveedor', 'Doc. inventario', 'Estado carga', 'Mensaje']
 };
 
 var C_STOCK = { material: 0, centro: 1, descripcion: 2, almacen: 3, umb: 4, lote: 5, libre: 6, valorLibre: 8,
@@ -147,7 +147,8 @@ function leerConfig_() {
     carpetaEvidencias: String(p['Carpeta de evidencias (ID de Drive)'] || ''),
     aprobacionesHabilitadas: si('Aprobaciones habilitadas', false),
     ajustarDentroTolerancia: si('Ajustar diferencias dentro de tolerancia', false),
-    reconteoOtraPersona: si('Reconteo por otra persona', true)
+    reconteoOtraPersona: si('Reconteo por otra persona', true),
+    lineasPorDocumento: v('Líneas por documento MI10', 10)
   };
 }
 

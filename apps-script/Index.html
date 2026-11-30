@@ -6,6 +6,7 @@
 <title>Inventario Ventalum</title>
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>var LOGO_SRC = '';</script>
 <style>
   :root { --azul:#1F3864; --azul2:#2E5597; --gris:#f2f4f7; --borde:#d0d5dd; --texto:#1d2939; --suave:#5d6b82;
           --ok:#0a7f1e; --okf:#e3f6e6; --mal:#c0362c; --malf:#fdecea; --aviso:#9a5200; --avisof:#fff4e0; --info:#e8f0fb;
@@ -16,6 +17,12 @@
   body { font-family:Arial, Helvetica, sans-serif; color:var(--texto); font-size:16px; }
   header { background:var(--azul); color:#fff; padding:10px 16px; display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:20; }
   header .quien { flex:1; min-width:0; }
+  #logo { height:30px; width:auto; background:#fff; border-radius:6px; padding:3px 6px; }
+  .logo-login { display:block; max-width:220px; max-height:70px; margin:0 auto 10px; }
+  .modal { position:fixed; inset:0; background:rgba(16,24,40,.55); z-index:45; display:flex; align-items:flex-start; justify-content:center; padding:24px 12px; overflow-y:auto; }
+  .modal .caja { background:#fff; border-radius:12px; max-width:720px; width:100%; padding:16px; position:relative; }
+  .modal .cerrar { position:absolute; top:10px; right:10px; background:var(--gris); color:var(--texto); padding:6px 12px; }
+  .marb .logo-print { height:5mm; width:auto; }
   header .quien b { display:block; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   header .quien span { font-size:12px; opacity:.8; }
   header button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.5); padding:8px 10px; font-size:14px; }
@@ -97,6 +104,7 @@
 </head>
 <body>
 <header>
+  <img id="logo" alt="Ventalum" class="oculto">
   <div class="quien"><b id="titulo">Inventario Ventalum</b><span id="subtitulo"></span></div>
   <span id="cola" class="cola oculto"></span>
   <button id="btnSalir" class="oculto" data-act="salir">Salir</button>
@@ -107,6 +115,7 @@
 <div id="avisos" class="avisos"></div>
 <div id="tip"></div>
 <div id="cargando" class="cargando oculto">Cargando…</div>
+<div id="modal" class="modal oculto"><div class="caja"><button class="cerrar" data-act="cerrarModal">Cerrar</button><div id="modalCuerpo"></div></div></div>
 
 <script>
 /* =========================================================================
@@ -178,6 +187,7 @@ document.addEventListener('click', function (e) {
 function mostrarTip(e) {
   var el = e.target.closest('[data-tip]');
   var t = $('tip');
+  if (!$('modal').classList.contains('oculto')) { t.style.display = 'none'; return; }
   if (!el) { t.style.display = 'none'; return; }
   t.innerHTML = el.getAttribute('data-tip');
   t.style.display = 'block';
@@ -211,6 +221,7 @@ function pantallaLogin() {
   $('titulo').textContent = 'Inventario Ventalum'; $('subtitulo').textContent = '';
   $('vista').innerHTML =
     '<div class="tarjeta" style="max-width:420px;margin:30px auto">' +
+    (LOGO_SRC ? '<img class="logo-login" src="' + LOGO_SRC + '" alt="Ventalum">' : '') +
     '<h2>Ingresar</h2><label for="legajo">Legajo</label><input id="legajo" inputmode="numeric" autocomplete="username">' +
     '<label for="pin">PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="current-password">' +
     '<button class="grande" data-act="ingresar" style="margin-top:16px">Ingresar</button></div>';
@@ -667,24 +678,70 @@ function graficoPareto(lista, montos) {
     svg += '<text x="' + (izq - 8) + '" y="' + (y + 13) + '" text-anchor="end" font-size="12" fill="#1d2939">' + esc(d.material) + '</text>';
     svg += '<text x="' + (izq - 8) + '" y="' + (y + 25) + '" text-anchor="end" font-size="10" fill="#5d6b82">' + esc(d.almacen) + '</text>';
     svg += '<path d="M' + izq + ' ' + (y + 5) + 'h' + (w - 4) + 'a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4h-' + (w - 4) + 'z" fill="' + color(falt ? '--falta' : '--sobra') + '" data-tip="' + esc(tip) + '"/>';
-    svg += '<rect x="' + izq + '" y="' + y + '" width="' + (W - izq) + '" height="' + filaH + '" fill="transparent" data-tip="' + esc(tip) + '"/>';
+    svg += '<rect x="0" y="' + y + '" width="' + W + '" height="' + filaH + '" fill="transparent" style="cursor:pointer" data-act="verArt" data-arg="' + esc(d.clave) + '" data-tip="' + esc(tip + '<br><i>Tocá para ver la justificación</i>') + '"/>';
     svg += '<text x="' + (izq + w + 6) + '" y="' + (y + 18) + '" font-size="12" fill="#1d2939">' + (montos ? pesosCorto(v) + ' · ' + pct(d.pctAcumulado) : n(v) + ' ' + esc(d.umb)) + '</text>';
   });
   return svg + '</svg>';
 }
-function graficoMotivos(lista) {
-  var W = 640, filaH = 26, izq = 230, der = 90;
-  var H = lista.length * filaH + 6, max = Math.max.apply(null, lista.map(function (m) { return m.articulos; }).concat([1]));
-  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Motivos de diferencia">';
+/** Pareto de causas: motivos ordenados por monto (o por cantidad de artículos si no se ven montos) con % acumulado. */
+function graficoCausas(lista, montos) {
+  var W = 640, filaH = 30, izq = 230, der = 170;
+  var H = lista.length * filaH + 6, max = Math.max.apply(null, lista.map(function (m) { return montos ? m.valor : m.articulos; }).concat([1]));
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Pareto de causas de diferencia">';
   lista.forEach(function (m, i) {
-    var y = 3 + i * filaH, w = Math.max(m.articulos / max * (W - izq - der), 2);
-    var tip = '<b>' + esc(m.motivo + ' · ' + m.texto) + '</b><br>' + m.articulos + ' artículos' + (m.valor !== undefined ? '<br>' + pesos(m.valor) + ' en diferencias' : '');
-    svg += '<text x="' + (izq - 8) + '" y="' + (y + 15) + '" text-anchor="end" font-size="12" fill="#1d2939">' + esc((m.texto || m.motivo).slice(0, 34)) + '</text>';
-    svg += '<path d="M' + izq + ' ' + (y + 3) + 'h' + (w - 4) + 'a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-' + (w - 4) + 'z" fill="' + color('--sobra') + '" data-tip="' + esc(tip) + '"/>';
-    svg += '<text x="' + (izq + w + 6) + '" y="' + (y + 15) + '" font-size="12" fill="#1d2939">' + m.articulos + (m.valor !== undefined ? ' · ' + pesosCorto(m.valor) : '') + '</text>';
+    var y = 3 + i * filaH, v = montos ? m.valor : m.articulos, w = Math.max(v / max * (W - izq - der), 2);
+    var tip = '<b>' + esc(m.motivo + ' · ' + m.texto) + '</b><br>' + m.articulos + ' artículos' + (montos ? '<br>' + pesos(m.valor) + ' en diferencias (neto ' + pesos(m.neto) + ')' : '') +
+      '<br>Acumulado ' + pct(m.pctAcumulado) + '<br><i>Tocá para ver los artículos</i>';
+    svg += '<text x="' + (izq - 8) + '" y="' + (y + 19) + '" text-anchor="end" font-size="12" fill="#1d2939">' + esc((m.texto || m.motivo).slice(0, 34)) + '</text>';
+    svg += '<path d="M' + izq + ' ' + (y + 5) + 'h' + (w - 4) + 'a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-' + (w - 4) + 'z" fill="' + color('--s-aprob') + '"/>';
+    svg += '<text x="' + (izq + w + 6) + '" y="' + (y + 19) + '" font-size="12" fill="#1d2939">' + (montos ? pesosCorto(m.valor) + ' · ' : '') + m.articulos + ' art. · ' + pct(m.pctAcumulado) + '</text>';
+    svg += '<rect x="0" y="' + y + '" width="' + W + '" height="' + filaH + '" fill="transparent" style="cursor:pointer" data-act="verCausa" data-arg="' + i + '" data-tip="' + esc(tip) + '"/>';
   });
   return svg + '</svg>';
 }
+function abrirModal(html) { $('tip').style.display = 'none'; $('modalCuerpo').innerHTML = html; $('modal').classList.remove('oculto'); $('modal').scrollTop = 0; }
+ACC.cerrarModal = function () { $('modal').classList.add('oculto'); };
+$('modal').addEventListener('click', function (e) { if (e.target.id === 'modal') ACC.cerrarModal(); });
+
+/** Detalle de un artículo: por qué tiene diferencia y qué justificó el líder. */
+ACC.verArt = function (clave) {
+  if (!tiene('detalle')) return;
+  api('articulo', S.token, clave).then(function (a) {
+    var montos = tiene('montos');
+    var h = '<h2 style="margin-top:0;padding-right:80px">' + esc(a.material) + ' · ' + esc(a.descripcion) + '</h2>' +
+      '<div class="sub">' + esc(a.almacen) + (a.estadoStock !== 'Libre' ? ' · ' + esc(a.estadoStock) : '') + ' · ' + esc(a.area) + ' · Clase ' + esc(a.clase) +
+      ' · <span class="chip st-' + cls(a.estado) + '">' + (ESTADO_TEXTO[a.estado] || a.estado) + '</span></div>' +
+      '<table style="margin-top:10px"><tr><td>Cantidad SAP</td><td class="n">' + n(a.cantidadSap) + ' ' + esc(a.umb) + '</td></tr>' +
+      '<tr><td>Cantidad contada (ronda ' + a.ronda + ')</td><td class="n">' + n(a.cantidadFisica) + ' ' + esc(a.umb) + '</td></tr>' +
+      '<tr><td>Diferencia</td><td class="n"><b class="' + (a.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(a.diferencia) + ' ' + esc(a.umb) + ' (' + pct(a.diferenciaPct) + ')</b></td></tr>' +
+      (montos ? '<tr><td>Diferencia valorizada</td><td class="n"><b>' + pesos(a.diferenciaValor) + '</b></td></tr><tr><td>Precio unitario</td><td class="n">' + pesos(a.precio) + '</td></tr>' : '') +
+      '<tr><td>Regla</td><td class="n">' + esc(a.regla) + ' (tolerancia ' + pct(a.tolerancia) + ')</td></tr></table>';
+    h += '<h3>Justificación del líder</h3>' + (a.justificacion ?
+      '<div class="tarjeta" style="margin:0"><b>' + esc(a.justificacion.motivo) + '</b><div style="margin-top:6px">' + esc(a.justificacion.detalle) + '</div>' +
+      '<div class="sub" style="margin-top:6px">' + esc(a.justificacion.lider) + ' · ' + esc(a.justificacion.fecha) +
+      (a.justificacion.evidencia ? ' · <a href="' + esc(a.justificacion.evidencia) + '" target="_blank" rel="noopener">ver foto</a>' : '') + '</div></div>'
+      : '<p class="sub">Todavía no está justificado.</p>');
+    if (a.decisiones.length) h += '<h3>Aprobaciones</h3>' + a.decisiones.map(function (d) {
+      return '<div class="sub">' + esc(d.fecha) + ' · <b>' + esc(d.decision) + '</b> · ' + esc(d.aprobador) + (d.comentario ? ': ' + esc(d.comentario) : '') + '</div>';
+    }).join('');
+    h += '<h3>Por lote</h3><div class="tabla"><table><tr><th>Lote</th><th class="n">SAP</th><th class="n">Contado</th><th class="n">Diferencia</th></tr>' +
+      a.lotes.map(function (l) { var df = l.contado - l.sap; return '<tr><td>' + esc(l.lote || 'sin lote') + '</td><td class="n">' + n(l.sap) + '</td><td class="n">' + n(l.contado) + '</td><td class="n ' + (df < 0 ? 'negativo' : '') + '">' + n(df) + '</td></tr>'; }).join('') + '</table></div>';
+    h += '<h3>Marbetes</h3><div class="tabla"><table><tr><th>N°</th><th>Ronda</th><th>Lote</th><th class="n">Cantidad</th><th>Contó</th></tr>' +
+      a.marbetes.map(function (m) { return '<tr><td>' + esc(m.numero) + '</td><td>' + m.ronda + '</td><td>' + esc(m.lote || 'sin lote') + (m.tipoLote === 'OTRO_ALMACEN' ? ' (otro almacén)' : '') + '</td><td class="n">' + n(m.cantidad) + '</td><td>' + esc(m.nombre) + '</td></tr>'; }).join('') + '</table></div>';
+    abrirModal(h);
+  }).catch(error);
+};
+/** Artículos de una causa de diferencia. */
+ACC.verCausa = function (i) {
+  var m = S.avance.motivos[Number(i)], montos = S.avance.montos;
+  abrirModal('<h2 style="margin-top:0;padding-right:80px">' + esc(m.motivo + ' · ' + m.texto) + '</h2>' +
+    '<p class="sub">' + m.articulos + ' artículos' + (montos ? ' · diferencia absoluta ' + pesos(m.valor) + ' · neta ' + pesos(m.neto) : '') + '. Tocá un artículo para ver el detalle.</p>' +
+    m.lista.map(function (x) {
+      return '<div class="item ' + cls(x.estado) + '" data-act="verArt" data-arg="' + esc(x.clave) + '"><div class="t">' + esc(x.almacen) + ' · ' + esc(x.material) + ' · ' + esc(x.descripcion) + '</div>' +
+        '<div class="s">Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + '</b>' + (montos ? ' · ' + pesos(x.valor) : '') + '</div>' +
+        '<div class="s">' + esc(x.detalle) + '</div></div>';
+    }).join(''));
+};
 function kpi(v, l) { return '<div class="kpi"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>'; }
 
 function pantallaAvance() {
@@ -714,10 +771,13 @@ function dibujarAvance(d) {
         (d.montos ? '<td class="n">' + pesosCorto(a.valorSap) + '</td><td class="n">' + pesosCorto(a.valorContado) + '</td><td class="n ' + (a.difNeta < 0 ? 'negativo' : '') + '">' + pesosCorto(a.difNeta) + '</td><td class="n">' + pesosCorto(a.difAbs) + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>' + (tiene('detalle') ? '<p class="sub">Tocá un almacén para ver sus artículos, diferencias y justificaciones.</p>' : '');
   if (d.pareto.length) {
-    h += '<h3>Mayores diferencias' + (d.montos ? ' (Pareto por monto)' : '') + '</h3><div class="grafico">' +
-      leyenda([[0, 'Faltante', '--falta'], [0, 'Sobrante', '--sobra']]) + graficoPareto(d.pareto, d.montos) + '</div>';
+    h += '<h3>Mayores diferencias' + (d.montos ? ' (Pareto por monto)' : '') + '</h3>' + (tiene('detalle') ? '<p class="sub">Tocá un artículo para ver por qué tiene diferencia y la justificación del líder.</p>' : '') +
+      '<div class="grafico">' + leyenda([[0, 'Faltante', '--falta'], [0, 'Sobrante', '--sobra']]) + graficoPareto(d.pareto, d.montos) + '</div>';
   }
-  if (d.motivos.length) h += '<h3>Motivos de diferencia justificados</h3><div class="grafico">' + graficoMotivos(d.motivos) + '</div>';
+  if (d.motivos.length) {
+    h += '<h3>Principales causas de diferencia (Pareto' + (d.montos ? ' por monto' : ' por artículos') + ')</h3><p class="sub">Según las justificaciones de los líderes. Tocá una causa para ver sus artículos.</p>' +
+      '<div class="grafico">' + graficoCausas(d.motivos, d.montos) + '</div>';
+  }
   $('dash').innerHTML = h;
 }
 ACC.detalle = function (alm) {
@@ -834,7 +894,7 @@ ACC.imprimirForm = function () {
   api('formularios', S.token, $('fAlmI').value, clases, $('copias').value).then(function (l) {
     if (!l.length) { $('pInfo').innerHTML = '<div class="msg aviso">No hay artículos con ese filtro.</div>'; return; }
     armarHojas(l, function (m, id) {
-      return '<div class="cab"><span>VENTALUM · Inventario 2026</span><span>' + esc(m.almacen) + (m.estado !== 'Libre' ? ' · ' + esc(m.estado) : '') + '</span></div>' +
+      return '<div class="cab"><span>' + (LOGO_SRC ? '<img class="logo-print" src="' + LOGO_SRC + '" alt=""> ' : 'VENTALUM · ') + 'Inventario 2026</span><span>' + esc(m.almacen) + (m.estado !== 'Libre' ? ' · ' + esc(m.estado) : '') + '</span></div>' +
         '<div class="cuerpo"><div class="qr" id="' + id + '"></div><div><div class="codigo">' + esc(m.material) + '</div><div>' + esc(String(m.descripcion).slice(0, 70)) + '</div>' +
         '<div>Lote: <b>' + esc(m.lote || 'sin lote') + '</b> · UMB: <b>' + esc(m.umb) + '</b></div><div>Clase ' + esc(m.clase) + ' · Prioridad ' + m.prioridad + '</div></div></div>' +
         '<div class="linea">Cantidad:</div><div class="linea">N° marbete (app):</div><div class="linea">Contó:</div>';
@@ -861,6 +921,7 @@ ACC.imprimirMarb = function () {
 };
 
 /* Inicio */
+if (LOGO_SRC) { $('logo').src = LOGO_SRC; $('logo').classList.remove('oculto'); }
 S.token = leer('inv_token');
 if (S.token) iniciar(); else pantallaLogin();
 </script>

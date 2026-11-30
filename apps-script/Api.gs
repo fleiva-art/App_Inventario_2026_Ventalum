@@ -15,7 +15,7 @@ var API = {
   login: apiLogin, inicio: apiInicio, indice: apiIndice, catalogo: apiCatalogo, registrar: apiRegistrar,
   cerrarArticulo: apiCerrarArticulo, cerrarAlmacen: apiCerrarAlmacen, anular: apiAnular, urgente: apiUrgente,
   justificar: apiJustificar, subirFoto: apiSubirFoto, avance: apiAvance, detalle: apiDetalle, aprobaciones: apiAprobaciones,
-  aprobar: apiAprobar, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
+  aprobar: apiAprobar, articulo: apiArticulo, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
 };
 
 function doGet() {
@@ -403,13 +403,15 @@ function apiAvance(token) {
     }
     if (r.evaluacion && r.evaluacion.diferencia !== 0 && r.estado !== 'EN CONTEO' && r.estado !== 'EN RECONTEO') {
       a.difNeta += r.evaluacion.diferenciaValor; a.difAbs += Math.abs(r.evaluacion.diferenciaValor);
-      diferencias.push({ almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estado: r.estado, diferencia: r.evaluacion.diferencia,
+      diferencias.push({ clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estado: r.estado, diferencia: r.evaluacion.diferencia,
         valor: r.evaluacion.diferenciaValor });
     }
     if (r.justificacion && r.evaluacion) {
       var mk = r.justificacion.motivo;
-      var mo = motivos[mk] = motivos[mk] || { motivo: mk, texto: motivoTexto[mk] || '', articulos: 0, valor: 0 };
-      mo.articulos++; mo.valor += Math.abs(r.evaluacion.diferenciaValor);
+      var mo = motivos[mk] = motivos[mk] || { motivo: mk, texto: motivoTexto[mk] || '', articulos: 0, valor: 0, neto: 0, lista: [] };
+      mo.articulos++; mo.valor += Math.abs(r.evaluacion.diferenciaValor); mo.neto += r.evaluacion.diferenciaValor;
+      mo.lista.push({ clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, diferencia: r.evaluacion.diferencia,
+        valor: r.evaluacion.diferenciaValor, estado: r.estado, detalle: r.justificacion.detalle });
     }
   });
   diferencias.sort(function (a, b) { return montos ? Math.abs(b.valor) - Math.abs(a.valor) : Math.abs(b.diferencia) - Math.abs(a.diferencia); });
@@ -431,8 +433,19 @@ function apiAvance(token) {
     actualizado: Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm'), montos: montos, totales: totales, estados: estados,
     almacenes: lista, pareto: pareto, diferenciaAbs: montos ? totalAbs : null,
     diferenciaNeta: montos ? diferencias.reduce(function (s, d) { return s + d.valor; }, 0) : null,
-    motivos: Object.keys(motivos).map(function (k) { var m = motivos[k]; if (!montos) delete m.valor; return m; })
-      .sort(function (a, b) { return b.articulos - a.articulos; })
+    motivos: (function () {
+      var lista = Object.keys(motivos).map(function (k) { return motivos[k]; });
+      lista.sort(function (a, b) { return montos ? b.valor - a.valor : b.articulos - a.articulos; });
+      var total = lista.reduce(function (s, m) { return s + (montos ? m.valor : m.articulos); }, 0), ac = 0;
+      lista.forEach(function (m) {
+        ac += montos ? m.valor : m.articulos;
+        m.pctAcumulado = total ? ac / total : 0;
+        m.lista.sort(function (a, b) { return Math.abs(b.valor) - Math.abs(a.valor); });
+        m.lista = m.lista.slice(0, 30);
+        if (!montos) { delete m.valor; delete m.neto; m.lista.forEach(function (x) { delete x.valor; }); }
+      });
+      return lista;
+    })()
   };
 }
 
@@ -445,6 +458,41 @@ function apiDetalle(token, almacen) {
       ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, diferencia: e ? e.diferencia : 0, diferenciaValor: e ? e.diferenciaValor : 0,
       motivo: j ? j.motivo : '', detalle: j ? j.detalle : '', evidencia: j ? j.evidencia : '', marbetes: detalleMarbetes_(x, r.clave) };
   }).sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
+}
+
+/** Todo lo que explica la diferencia de un artículo: conteos, justificación del líder y decisiones. */
+function apiArticulo(token, clave) {
+  var x = contexto_(token, 'detalle');
+  var r = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
+  if (!puede_(x.u, r.grupo)) throw new Error('No tenés acceso a este artículo.');
+  var g = r.grupo, e = r.evaluacion, j = r.justificacion;
+  var motivoTexto = {};
+  datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
+  var stockLotes = {};
+  datos_(HOJAS.STOCK, 17).forEach(function (f) {
+    if (texto_(f[C_STOCK.almacen]) !== g.a || material_(f[C_STOCK.material]) !== g.m) return;
+    var col = g.e === 'Calidad' ? C_STOCK.calidad : g.e === 'Bloqueado' ? C_STOCK.bloqueado : C_STOCK.libre;
+    var l = texto_(f[C_STOCK.lote]);
+    stockLotes[l] = (stockLotes[l] || 0) + num_(f[col]);
+  });
+  var contadoLotes = {};
+  (x.reg.porClave[clave] || []).filter(function (c) { return c.ronda === r.ronda; }).forEach(function (c) {
+    contadoLotes[c.lote] = (contadoLotes[c.lote] || 0) + c.cantidad;
+  });
+  var lotes = Object.keys(stockLotes).concat(Object.keys(contadoLotes).filter(function (l) { return !(l in stockLotes); }))
+    .map(function (l) { return { lote: l, sap: stockLotes[l] || 0, contado: contadoLotes[l] || 0 }; });
+  return {
+    clave: clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, clase: g.c, area: g.ar,
+    estado: r.estado, ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, precio: g.p,
+    diferencia: e ? e.diferencia : 0, diferenciaPct: e ? e.diferenciaPct : 0, diferenciaValor: e ? e.diferenciaValor : 0,
+    regla: e ? e.regla : '', tolerancia: e ? e.tolerancia : 0, lotes: lotes,
+    justificacion: j ? { motivo: j.motivo + ' · ' + (motivoTexto[j.motivo] || ''), detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider,
+      fecha: j.fecha ? Utilities.formatDate(new Date(j.fecha), TZ, 'dd/MM HH:mm') : '' } : null,
+    decisiones: (r.decisiones || []).map(function (d) {
+      return { decision: d.decision, aprobador: d.aprobador, comentario: d.comentario, fecha: d.fecha ? Utilities.formatDate(new Date(d.fecha), TZ, 'dd/MM HH:mm') : '' };
+    }),
+    marbetes: detalleMarbetes_(x, clave)
+  };
 }
 
 /* ---------- Aprobaciones: el jefe pre-aprueba, el gerente aprueba (con o sin pre-aprobación) ---------- */

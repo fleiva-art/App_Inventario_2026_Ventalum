@@ -5,6 +5,14 @@ const datos = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const { ctx } = require('./mock').crearEntorno(datos);
 ctx.menuPrepararInventario();
 if (process.env.SIMULAR) ctx.menuSimular2025();
+if (process.env.DEMO) {
+  // Datos de demostración: cierra reconteos en 0 y justifica con distintos motivos.
+  const an = ctx.apiLogin('9001', '1234').token;
+  ctx.apiUrgente(an).recontar.slice(0, 40).forEach(x => ctx.apiCerrarArticulo(an, x.clave));
+  const motivos = ['M01', 'M02', 'M01', 'M01', 'M02'];
+  ctx.apiUrgente(an).justificar.forEach((x, i) => ctx.apiJustificar(an, { clave: x.clave, motivo: motivos[i % motivos.length],
+    detalle: i % 2 ? 'Consumo de producción sin notificar la semana del 30/11' : 'Se contaron cajas en lugar de unidades en la primera ronda' }));
+}
 const dist = path.join(__dirname, '../dist');
 const tipos = { '.html': 'text/html', '.js': 'application/javascript' };
 http.createServer((req, res) => {

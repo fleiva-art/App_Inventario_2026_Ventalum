@@ -120,9 +120,38 @@ assert(despues.includes('APROBADO'));
 // Ajuste SAP
 ctx.menuGenerarAjuste();
 console.log(alertas.pop());
-const aj = hojas['Ajuste SAP'].d.slice(1).filter(f => f[0] === art.m);
-console.log('Ajuste', art.m, aj.map(f => (f[3] || 'sin lote') + ':' + f[6] + (f[10] ? ' (' + f[10] + ')' : '')).join(' · '));
+// Aprobar todo lo justificado para tener más líneas
+ctx.apiUrgente(an.token).recontar.slice(0, 15).forEach(x => ctx.apiCerrarArticulo(an.token, x.clave));
+const pend = ctx.apiUrgente(an.token).justificar.map(x => x.clave);
+assert(pend.length > 5, 'reconteos cerrados en 0 pasan a justificar');
+pend.forEach(k => ctx.apiJustificar(an.token, { clave: k, motivo: 'M01', detalle: 'Error de conteo en prueba' }));
+ctx.apiAprobar(ger.token, { claves: ctx.apiAprobaciones(ger.token).lista.filter(x => x.estado === 'JUSTIFICADO').map(x => x.clave), decision: 'APROBADO' });
+ctx.menuGenerarAjuste();
+console.log(alertas.pop().replace(/\n/g, ' | '));
+const todas = hojas['Ajuste SAP'].d.slice(1).filter(f => f[0]);
+const aj = todas.filter(f => f[5] === art.m);
+console.log('Ajuste', art.m, aj.map(f => f[0] + ' ' + f[1] + ' ' + (f[6] || 'sin lote') + ':' + f[7]).join(' · '));
 assert(aj.length >= 1);
+const porGrupo = {};
+todas.forEach(f => { (porGrupo[f[0]] = porGrupo[f[0]] || []).push(f); });
+Object.keys(porGrupo).filter(g => g !== 'REVISAR').forEach(g => {
+  const fs_ = porGrupo[g];
+  assert(fs_.length <= 10, 'máximo 10 líneas por documento');
+  assert(new Set(fs_.map(f => f[1] + f[3] + f[4])).size === 1, 'un grupo = un almacén, un estado y un tipo');
+  assert(fs_.every(f => f[1] === 'CERO' ? f[7] === 0 : f[7] > 0), 'CERO solo con cantidad 0');
+});
+assert(todas.some(f => f[1] === 'CERO') && todas.some(f => f[1] === 'CANTIDAD'));
+
+// Detalle del artículo desde el Pareto y Pareto de causas
+const av = ctx.apiAvance(ger.token);
+const det1 = ctx.apiArticulo(ger.token, av.pareto[0].clave);
+assert(det1.material === av.pareto[0].material && det1.marbetes.length && det1.lotes.length);
+const dj = ctx.apiArticulo(ger.token, art.k);
+assert(dj.justificacion && /M02/.test(dj.justificacion.motivo) && dj.decisiones.length === 2);
+assert.throws(() => ctx.apiArticulo(lid.token, art.k), /permiso/);
+assert(av.motivos.length >= 2 && av.motivos.every((m, i, l) => !i || l[i - 1].valor >= m.valor), 'causas ordenadas por monto');
+assert(Math.abs(av.motivos[av.motivos.length - 1].pctAcumulado - 1) < 1e-9 && av.motivos[0].lista.length);
+console.log('Causas:', av.motivos.map(m => m.motivo + ' ' + m.articulos + ' art. ' + Math.round(m.pctAcumulado * 100) + '%').join(' · '));
 
 // Impresión
 const form = ctx.apiFormularios(lid.token, 'ALG2', ['A'], 2);
