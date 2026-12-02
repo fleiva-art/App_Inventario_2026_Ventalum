@@ -4,7 +4,7 @@
 
 var HOJAS = {
   CONFIG: 'Config', USUARIOS: 'Usuarios', ALMACENES: 'Almacenes', MOTIVOS: 'Motivos',
-  STOCK: 'Stock SAP', EXCEPCIONES: 'Excepciones', OBJETIVOS: 'Objetivos', REGISTRO: 'Registro de marbetes',
+  STOCK: 'Stock SAP', EXCEPCIONES: 'Excepciones', ASIGNACION: 'Asignación de materiales', OBJETIVOS: 'Objetivos', REGISTRO: 'Registro de marbetes',
   CIERRES: 'Cierres', RESULTADOS: 'Resultados', JUSTIFICACIONES: 'Justificaciones',
   APROBACIONES: 'Aprobaciones', AJUSTE: 'Ajuste SAP', SIMULACION: 'Simulación 2025'
 };
@@ -25,8 +25,9 @@ var ENCABEZADOS = {
     'Proveedor', 'Doc. inventario', 'Estado carga', 'Mensaje']
 };
 
-var C_STOCK = { material: 0, centro: 1, descripcion: 2, almacen: 3, umb: 4, lote: 5, libre: 6, valorLibre: 8,
-  traslado: 9, calidad: 11, valorCalidad: 12, bloqueado: 15, valorBloqueado: 16 };
+var ENCABEZADO_STOCK = ['Material', 'Centro', 'Texto breve de material', 'Almacén', 'UMB', 'Lote', 'Libre utilización', 'Moneda',
+  'Valor libre util.', 'Trans./Trasl.', 'Valor trans.', 'En control calidad', 'Valor en insp. cal.', 'Stock no libre', 'Valor no libre',
+  'Bloqueado', 'Valor stock bloq.', 'Devoluciones', 'Valor stock bl. dev.'];
 var C_REG = { numero: 0, fecha: 1, almacen: 2, material: 3, descripcion: 4, lote: 5, tipoLote: 6, estado: 7, ronda: 8,
   cantidad: 9, umb: 10, legajo: 11, nombre: 12, origen: 13, obs: 14, anulado: 15, impreso: 16 };
 var C_CIE = { fecha: 0, almacen: 1, material: 2, estado: 3, ronda: 4, legajo: 5, nombre: 6, tipo: 7 };
@@ -198,4 +199,83 @@ function versionCatalogo_() {
 
 function invalidarCatalogo_() {
   PropertiesService.getScriptProperties().setProperty('CAT_VER', String(Date.now()));
+}
+
+/**
+ * Lee la MB52 de la pestaña Stock SAP por el nombre de las columnas, así sirve pegada tal cual sale de SAP
+ * (con o sin la columna de descripción del almacén, y con el encabezado en cualquiera de las primeras filas).
+ */
+function columnasStock_(encabezado) {
+  var enc = encabezado.map(function (x) { return normalizarTexto_(x); });
+  var buscar = function (exactos, prefijos) {
+    for (var i = 0; i < enc.length; i++) if (exactos.indexOf(enc[i]) >= 0) return i;
+    for (var j = 0; j < enc.length; j++) if (prefijos.some(function (p) { return enc[j].indexOf(p) === 0; })) return j;
+    return -1;
+  };
+  return {
+    material: buscar(['MATERIAL'], []), centro: buscar(['CE.', 'CENTRO'], []), descripcion: buscar([], ['TEXTO BREVE']),
+    almacen: buscar(['ALM.', 'ALMACÉN', 'ALMACEN'], []), umb: buscar(['UMB'], []), lote: buscar(['LOTE'], []),
+    libre: buscar([], ['LIBRE UTILIZ']), valorLibre: buscar([], ['VALOR LIBRE']), traslado: buscar([], ['TRANS']),
+    calidad: buscar([], ['EN CONTROL CALIDAD', 'EN CTRLCAL']), valorCalidad: buscar([], ['VALOR EN INSP']),
+    bloqueado: buscar(['BLOQUEADO'], []), valorBloqueado: buscar([], ['VALOR STOCK BLOQ'])
+  };
+}
+
+function leerStockSap_() {
+  var h = hoja_(HOJAS.STOCK);
+  var n = h.getLastRow();
+  if (n < 2) return [];
+  var valores = h.getRange(1, 1, n, h.getLastColumn()).getValues();
+  var fila = -1;
+  for (var i = 0; i < Math.min(6, valores.length); i++) {
+    if (valores[i].some(function (x) { return normalizarTexto_(x) === 'MATERIAL'; })) { fila = i; break; }
+  }
+  if (fila < 0) throw new Error('No encuentro la fila de encabezado (Material, Almacén, Lote...) en la pestaña Stock SAP.');
+  var c = columnasStock_(valores[fila]);
+  ['material', 'almacen', 'lote', 'libre', 'valorLibre'].forEach(function (k) {
+    if (c[k] < 0) throw new Error('Falta la columna "' + k + '" en Stock SAP. Revisá que sea la MB52 completa.');
+  });
+  var v = function (f, k) { return c[k] >= 0 ? f[c[k]] : ''; };
+  return valores.slice(fila + 1).filter(function (f) { return v(f, 'material') && v(f, 'almacen'); }).map(function (f) {
+    return {
+      material: material_(v(f, 'material')), descripcion: String(v(f, 'descripcion') || '').trim(), almacen: texto_(v(f, 'almacen')),
+      umb: String(v(f, 'umb') || '').trim(), lote: texto_(v(f, 'lote')), libre: num_(v(f, 'libre')), valorLibre: num_(v(f, 'valorLibre')),
+      calidad: num_(v(f, 'calidad')), valorCalidad: num_(v(f, 'valorCalidad')), bloqueado: num_(v(f, 'bloqueado')),
+      valorBloqueado: num_(v(f, 'valorBloqueado')), traslado: num_(v(f, 'traslado'))
+    };
+  });
+}
+
+/**
+ * Convierte el texto de una MB52 exportada de SAP (archivo .xls que en realidad es texto separado por tabulaciones)
+ * en filas con las columnas de la pestaña Stock SAP. Lotes y materiales quedan como texto.
+ */
+function parsearMb52_(texto) {
+  var lineas = String(texto).replace(/^\uFEFF/, '').split(/\r?\n/).map(function (l) { return l.split('\t'); });
+  return mb52DesdeMatriz_(lineas);
+}
+
+/** Igual que parsearMb52_, a partir de una matriz de valores (por ejemplo, una planilla de Google). */
+function mb52DesdeMatriz_(lineas) {
+  var fila = -1;
+  for (var i = 0; i < Math.min(10, lineas.length); i++) {
+    if (lineas[i].some(function (x) { return normalizarTexto_(x) === 'MATERIAL'; })) { fila = i; break; }
+  }
+  if (fila < 0) throw new Error('El archivo no parece una MB52: no tiene la columna Material.');
+  var c = columnasStock_(lineas[fila]);
+  var idx = function (nombre) { var e = lineas[fila].map(normalizarTexto_); return e.indexOf(nombre); };
+  var cols = [c.material, c.centro, c.descripcion, c.almacen, c.umb, c.lote, c.libre, idx('MON.'), c.valorLibre, c.traslado,
+    idx('VAL.TRANS.C/COND.'), c.calidad, c.valorCalidad, idx('STOCK NO LIBRE'), idx('VALOR NO LIBRE'), c.bloqueado, c.valorBloqueado,
+    idx('DEVOLUCIONES'), idx('VAL.STOCK BL.DEV.')];
+  var numericas = [6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+  return lineas.slice(fila + 1).filter(function (l) {
+    return c.material >= 0 && l[c.material] && String(l[c.material]).trim() && c.almacen >= 0 && String(l[c.almacen] || '').trim();
+  }).map(function (l) {
+    return cols.map(function (ci, j) {
+      var x = ci >= 0 ? String(l[ci] === undefined ? '' : l[ci]).trim() : '';
+      if (numericas.indexOf(j) >= 0) return num_(x);
+      if (j === 0) return normalizarMaterial_(x);
+      return x;
+    });
+  });
 }

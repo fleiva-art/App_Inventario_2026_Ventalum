@@ -12,6 +12,9 @@ function onOpen() {
     .addItem('1. Preparar inventario (objetivos)', 'menuPrepararInventario')
     .addItem('2. Actualizar stock SAP (día del inventario)', 'menuActualizarObjetivos')
     .addSeparator()
+    .addItem('Importar MB52 desde Drive', 'menuImportarMb52')
+    .addItem('Armar planilla de asignación de materiales', 'menuArmarAsignacion')
+    .addSeparator()
     .addItem('Recalcular resultados', 'menuRecalcular')
     .addItem('Generar lista de ajuste SAP', 'menuGenerarAjuste')
     .addSeparator()
@@ -20,17 +23,6 @@ function onOpen() {
       .addItem('Borrar marbetes, cierres, justificaciones y aprobaciones', 'menuBorrarRegistros'))
     .addItem('Link de la app', 'menuLinkApp')
     .addToUi();
-}
-
-function leerStockSap_() {
-  return datos_(HOJAS.STOCK, 17).filter(function (f) { return f[C_STOCK.material] && f[C_STOCK.almacen]; }).map(function (f) {
-    return {
-      material: material_(f[C_STOCK.material]), descripcion: f[C_STOCK.descripcion], almacen: texto_(f[C_STOCK.almacen]),
-      umb: f[C_STOCK.umb], lote: texto_(f[C_STOCK.lote]), libre: f[C_STOCK.libre], valorLibre: f[C_STOCK.valorLibre],
-      calidad: f[C_STOCK.calidad], valorCalidad: f[C_STOCK.valorCalidad], bloqueado: f[C_STOCK.bloqueado],
-      valorBloqueado: f[C_STOCK.valorBloqueado], traslado: num_(f[C_STOCK.traslado])
-    };
-  });
 }
 
 /** Calcula y escribe Objetivos (un artículo por almacén + material + estado de stock). */
@@ -248,5 +240,83 @@ function menuGenerarAjuste() {
     ' · Recuento cero: ' + filas.filter(function (f) { return f[1] === 'CERO'; }).length +
     (revisar ? '\nPara revisar antes (traslados): ' + revisar : '') +
     (noAprobados ? '\n\nAtención: ' + noAprobados + ' artículos con diferencia todavía no están aprobados y no se incluyeron.' : ''),
+    SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+/** Importa una MB52 de Drive (el .xls que exporta SAP, un .txt o una planilla de Google) en la pestaña Stock SAP. */
+function menuImportarMb52() {
+  var ui = SpreadsheetApp.getUi();
+  var r = ui.prompt('Importar MB52', 'Pegá el link de Drive del archivo de la MB52 (el .xls que exporta SAP):', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return;
+  var m = String(r.getResponseText()).match(/[-\w]{25,}/);
+  if (!m) { ui.alert('No reconozco el link. Copialo desde Drive con "Compartir > Copiar vínculo".'); return; }
+  var archivo = DriveApp.getFileById(m[0]);
+  var filas;
+  if (archivo.getMimeType() === MimeType.GOOGLE_SHEETS) {
+    filas = mb52DesdeMatriz_(SpreadsheetApp.openById(m[0]).getSheets()[0].getDataRange().getDisplayValues());
+  } else {
+    var bytes = archivo.getBlob().getBytes();
+    if (bytes.length > 1 && (bytes[0] & 255) === 80 && (bytes[1] & 255) === 75) {
+      ui.alert('Ese archivo es un Excel (.xlsx). Usá el .xls que exporta SAP directamente, o abrilo en Google Sheets y pegá el link de esa planilla.');
+      return;
+    }
+    var utf16 = bytes.length > 1 && (bytes[0] & 255) === 255 && (bytes[1] & 255) === 254;
+    filas = parsearMb52_(archivo.getBlob().getDataAsString(utf16 ? 'UTF-16LE' : 'UTF-8'));
+  }
+  if (!filas.length) { ui.alert('No encontré filas de stock en el archivo.'); return; }
+  var h = hoja_(HOJAS.STOCK);
+  h.clearContents();
+  if (h.getMaxRows() < filas.length + 1) h.insertRowsAfter(h.getMaxRows(), filas.length + 1 - h.getMaxRows());
+  h.getRange(1, 1, 1, ENCABEZADO_STOCK.length).setValues([ENCABEZADO_STOCK]).setFontWeight('bold');
+  h.getRange(2, 1, filas.length, 6).setNumberFormat('@');
+  h.getRange(2, 1, filas.length, ENCABEZADO_STOCK.length).setValues(filas);
+  invalidarCatalogo_();
+  var almacenes = {};
+  filas.forEach(function (f) { almacenes[f[3]] = true; });
+  ui.alert('MB52 importada', filas.length + ' filas de ' + Object.keys(almacenes).length + ' almacenes (' + archivo.getName() + ').' +
+    '\n\nSiguiente paso: Inventario > 1. Preparar inventario (o 2. Actualizar stock SAP si ya hay conteos).', ui.ButtonSet.OK);
+}
+
+/**
+ * Arma la pestaña Asignación de materiales con todos los artículos objetivo, para completar el legajo del líder.
+ * Conserva las asignaciones que ya estaban cargadas. Un artículo sin líder lo ven todos los líderes del almacén.
+ */
+function menuArmarAsignacion() {
+  var ss = ss_();
+  var h = ss.getSheetByName(HOJAS.ASIGNACION) || ss.insertSheet(HOJAS.ASIGNACION);
+  var enc = ['Almacén', 'Material', 'Descripción', 'Clase', 'Valor SAP ($)', 'Líder (legajo)', 'Nombre del líder'];
+  var previas = {};
+  if (h.getLastRow() > 1) h.getRange(2, 1, h.getLastRow() - 1, 6).getValues().forEach(function (f) {
+    if (f[0] && f[1] && String(f[5]).trim()) previas[texto_(f[0]) + '|' + material_(f[1])] = String(f[5]).trim();
+  });
+  var porArticulo = {};
+  datos_(HOJAS.OBJETIVOS, 15).forEach(function (f) {
+    if (!f[C_OBJ.almacen]) return;
+    var k = texto_(f[C_OBJ.almacen]) + '|' + material_(f[C_OBJ.material]);
+    var a = porArticulo[k] = porArticulo[k] || { alm: texto_(f[C_OBJ.almacen]), mat: material_(f[C_OBJ.material]), d: f[C_OBJ.descripcion],
+      c: f[C_OBJ.clase], v: 0, o: num_(f[C_OBJ.prioridad]) || 99999 };
+    a.v += num_(f[C_OBJ.valor]);
+    if (f[C_OBJ.clase] < a.c) a.c = f[C_OBJ.clase];
+    a.o = Math.min(a.o, num_(f[C_OBJ.prioridad]) || 99999);
+  });
+  var lista = Object.keys(porArticulo).map(function (k) { return porArticulo[k]; });
+  if (!lista.length) { SpreadsheetApp.getUi().alert('Primero usá "1. Preparar inventario".'); return; }
+  lista.sort(function (a, b) { return a.alm < b.alm ? -1 : a.alm > b.alm ? 1 : a.o - b.o; });
+  var filas = lista.map(function (a, i) {
+    return [a.alm, a.mat, a.d, a.c, a.v, previas[a.alm + '|' + a.mat] || '', '=IFERROR(VLOOKUP(F' + (i + 2) + ',Usuarios!A:B,2,FALSE),"")'];
+  });
+  h.clearContents();
+  if (h.getMaxRows() < filas.length + 1) h.insertRowsAfter(h.getMaxRows(), filas.length + 1 - h.getMaxRows());
+  h.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#1F3864').setFontColor('#FFFFFF');
+  h.setFrozenRows(1);
+  h.getRange(2, 1, filas.length, 2).setNumberFormat('@');
+  h.getRange(2, 6, filas.length, 1).setNumberFormat('@').setBackground('#FFF9C4');
+  h.getRange(2, 5, filas.length, 1).setNumberFormat('$#,##0');
+  h.getRange(2, 1, filas.length, enc.length).setValues(filas);
+  if (!h.getFilter()) h.getRange(1, 1, filas.length + 1, enc.length).createFilter();
+  invalidarCatalogo_();
+  SpreadsheetApp.getUi().alert('Asignación de materiales', filas.length + ' artículos listados. ' + Object.keys(previas).length +
+    ' asignaciones anteriores conservadas.\n\nCompletá la columna "Líder (legajo)" (amarilla). Podés poner varios legajos separados por coma. ' +
+    'Los artículos sin líder los ven todos los líderes del almacén.\n\nDespués de completar: Inventario > Recalcular resultados.',
     SpreadsheetApp.getUi().ButtonSet.OK);
 }

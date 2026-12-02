@@ -17,6 +17,16 @@ function construirCatalogo_() {
   var almacenes = leerAlmacenes_();
   var areaPorAlmacen = {}, descAlmacen = {};
   almacenes.forEach(function (a) { areaPorAlmacen[a.codigo] = a.area; descAlmacen[a.codigo] = a.descripcion; });
+  // Asignación de materiales a líderes: almacén|material -> legajos de líder.
+  var asig = {};
+  if (ss_().getSheetByName(HOJAS.ASIGNACION)) {
+    datos_(HOJAS.ASIGNACION, 6).forEach(function (f) {
+      var leg = String(f[5] || '').trim();
+      if (!f[0] || !f[1] || !leg) return;
+      var k = texto_(f[0]) + '|' + material_(f[1]);
+      leg.split(/[,;\s]+/).forEach(function (x) { if (x) (asig[k] = asig[k] || []).push(x); });
+    });
+  }
   var grupos = {};
   datos_(HOJAS.OBJETIVOS, 15).forEach(function (f) {
     if (!f[C_OBJ.almacen]) return;
@@ -27,22 +37,20 @@ function construirCatalogo_() {
       l: String(f[C_OBJ.lotes] || '').split(' ').filter(function (x) { return x; })
     };
     g.ar = areaDeGrupo_(g.a, g.e, areaPorAlmacen);
+    if (asig[g.a + '|' + g.m]) g.as = asig[g.a + '|' + g.m];
     grupos[claveResultado_(g.a, g.m, g.e)] = g;
   });
   // Índice de materiales del listado de stock: descripción, UMB, precio y lotes por almacén.
   var materiales = {};
-  datos_(HOJAS.STOCK, 17).forEach(function (f) {
-    var m = material_(f[C_STOCK.material]);
-    if (!m || !f[C_STOCK.almacen]) return;
-    var x = materiales[m] = materiales[m] || { d: String(f[C_STOCK.descripcion] || ''), u: String(f[C_STOCK.umb] || ''), p: 0, l: [] };
-    var cant = num_(f[C_STOCK.libre]) + num_(f[C_STOCK.calidad]) + num_(f[C_STOCK.bloqueado]);
-    var valor = num_(f[C_STOCK.valorLibre]) + num_(f[C_STOCK.valorCalidad]) + num_(f[C_STOCK.valorBloqueado]);
+  leerStockSap_().forEach(function (f) {
+    var m = f.material;
+    var x = materiales[m] = materiales[m] || { d: f.descripcion, u: f.umb, p: 0, l: [] };
+    var cant = f.libre + f.calidad + f.bloqueado;
+    var valor = f.valorLibre + f.valorCalidad + f.valorBloqueado;
     if (!x.p && cant) x.p = valor / cant;
-    var lote = texto_(f[C_STOCK.lote]);
-    var alm = texto_(f[C_STOCK.almacen]);
-    if (!x.l.some(function (y) { return y[0] === alm && y[1] === lote; })) x.l.push([alm, lote]);
+    if (!x.l.some(function (y) { return y[0] === f.almacen && y[1] === f.lote; })) x.l.push([f.almacen, f.lote]);
   });
-  return { grupos: grupos, materiales: materiales, areaPorAlmacen: areaPorAlmacen, descAlmacen: descAlmacen, version: versionCatalogo_() };
+  return { grupos: grupos, materiales: materiales, asig: asig, areaPorAlmacen: areaPorAlmacen, descAlmacen: descAlmacen, version: versionCatalogo_() };
 }
 
 /** Grupo de un artículo; si no está en SAP para ese almacén, se arma con datos del material. */
@@ -52,7 +60,8 @@ function grupoDe_(cat, clave) {
   var k = partirClave_(clave);
   var mat = cat.materiales[k.material] || {};
   return { a: k.almacen, m: k.material, d: mat.d || '', u: mat.u || '', e: k.estado, q: 0, v: 0, p: mat.p || 0, c: 'C', o: 99999,
-    l: [], ar: areaDeGrupo_(k.almacen, k.estado, cat.areaPorAlmacen), fueraSap: true };
+    l: [], ar: areaDeGrupo_(k.almacen, k.estado, cat.areaPorAlmacen), fueraSap: true,
+    as: (cat.asig || {})[k.almacen + '|' + k.material] };
 }
 
 function lotesDeMaterial_(cat, material) {

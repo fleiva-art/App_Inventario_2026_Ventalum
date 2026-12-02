@@ -25,4 +25,5 @@ fs.readdirSync(path.join(raiz, 'web/lib')).forEach(f => fs.copyFileSync(path.joi
 const url = process.argv[2] || (fs.readFileSync(path.join(raiz, 'web/config.js'), 'utf8').match(/API_URL = '([^']*)'/) || [])[1] || '';
 fs.writeFileSync(path.join(dist, 'config.js'), "window.API_URL = '" + url + "';\n");
 fs.writeFileSync(path.join(dist, '.nojekyll'), '');
+['manifest.json', 'icono-192.png', 'icono-512.png'].forEach(f => { if (fs.existsSync(path.join(raiz, 'web', f))) fs.copyFileSync(path.join(raiz, 'web', f), path.join(dist, f)); });
 console.log('apps-script/Index.html y dist/ generados. API_URL =', url || '(vacía)', '· Logo:', logo ? path.basename(logo) : 'no hay (poner web/logo.png)');

@@ -26,7 +26,25 @@
 
 Para regenerar la pantalla después de un cambio: `node tools/build.js <URL /exec>` y publicar `dist/` en `gh-pages`.
 
-## 4. Usuarios
+## 4. Cargar la MB52 real
+
+1. Subí a Drive el `.xls` que exporta SAP (MB52), tal cual sale.
+2. En el Sheets: **Inventario > Importar MB52 desde Drive** y pegá el link del archivo.
+   Lee el archivo por nombre de columna y conserva los ceros de los lotes (`09102025`).
+3. **Inventario > Pruebas > Borrar marbetes, cierres, justificaciones y aprobaciones** (solo la primera vez, para sacar las pruebas).
+4. **Inventario > 1. Preparar inventario**.
+
+El día del inventario, con la MB52 del congelamiento: importar y después **2. Actualizar stock SAP** (no borra los marbetes).
+
+## 5. Asignar materiales y operarios a cada líder
+
+- **Operarios → líder:** en *Usuarios*, columna **Reporta a (legajo)** = legajo del líder. El operario ve los almacenes y el área de su líder.
+- **Materiales → líder:** **Inventario > Armar planilla de asignación de materiales**. Crea la pestaña *Asignación de materiales*
+  con todos los artículos; completá **Líder (legajo)** (se puede filtrar por almacén y pegar el legajo en bloque; varios legajos separados por coma).
+  Después: **Inventario > Recalcular resultados**.
+  Un artículo con líder lo ven solo ese líder y sus operarios. Uno sin líder lo ven todos los líderes del almacén.
+
+## 6. Usuarios
 
 | Columna | Uso |
 |---|---|
@@ -36,10 +54,11 @@ Para regenerar la pantalla después de un cambio: `node tools/build.js <URL /exe
 | Reporta a (legajo) | Legajo del líder o jefe |
 | PIN | 4 a 6 dígitos. Después de 5 intentos fallidos el legajo se bloquea 10 minutos |
 
-## 5. Pruebas locales
+## 7. Pruebas locales
 
 ```
 node test/logica.test.js datos.json
 node test/flujo.test.js datos.json
+node test/mb52.test.js MB52.xls
 node tools/build.js && node test/servidor.js datos.json
 ```

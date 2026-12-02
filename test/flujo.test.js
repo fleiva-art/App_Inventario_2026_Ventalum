@@ -161,6 +161,26 @@ assert(mbs.find(m => m.numero === '524-1' && m.cantidad > 0));
 ctx.apiMarcarImpresos(lid.token, ['524-1']);
 assert(!ctx.apiMarbetes(lid.token, 'ALG2', true).find(m => m.numero === '524-1'));
 
+// Asignación de materiales a líderes
+const asignado = ctx.apiCatalogo(op.token, 'ALG2').articulos.find(a => a.c === 'A' && a.k !== art.k);
+ctx.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Asignación de materiales').d =
+  [['Almacén', 'Material', 'Descripción', 'Clase', 'Valor', 'Líder (legajo)'], ['ALG2', asignado.m, '', 'A', 0, '701']];
+ctx.invalidarCatalogo_();
+const opC = ctx.apiLogin('525', '1234'), lid2 = ctx.apiLogin('701', '1234');
+assert.strictEqual(opC.usuario.lider, '701');
+const verA = ctx.apiCatalogo(L('523').token, 'ALG2').articulos.map(a => a.k), verC = ctx.apiCatalogo(opC.token, 'ALG2').articulos.map(a => a.k);
+assert(!verA.includes(asignado.k), 'el equipo del líder 700 no ve el artículo asignado al 701');
+assert(verC.includes(asignado.k), 'el equipo del líder 701 lo ve');
+assert.strictEqual(verC.length, verA.length + 1, 'los artículos sin asignar los ven todos y el asignado solo su equipo');
+assert(!ctx.apiCatalogo(lid.token, 'ALG2').articulos.some(a => a.k === asignado.k), 'el líder 700 tampoco lo ve');
+assert(ctx.apiCatalogo(an.token, 'ALG2').articulos.some(a => a.k === asignado.k), 'el analista ve todo');
+let rr = ctx.apiRegistrar(L('523').token, [{ numero: '523-990', almacen: 'ALG2', material: asignado.m, lote: asignado.l[0] || '', estado: 'Libre', cantidad: 1 }]);
+assert(!rr[0].ok && /No tenés asignado/.test(rr[0].error), 'no puede cargar un artículo de otro líder');
+// Estado para el celular: lotes ya cargados en la ronda
+rr = ctx.apiRegistrar(opC.token, [{ numero: '525-1', almacen: 'ALG2', material: asignado.m, lote: asignado.l[0] || '', estado: 'Libre', cantidad: 1 }]);
+assert(rr[0].ok && rr[0].st.n >= 1 && rr[0].st.lc.includes(asignado.l[0] || ''), 'el celular recibe los lotes ya cargados en la ronda');
+console.log('Asignación por líder OK:', asignado.m, '→ líder 701');
+
 // doPost
 const resp = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ fn: 'inicio', args: [op.token] }) } }));
 assert(resp.ok && resp.data.usuario.legajo === '523');

@@ -38,11 +38,15 @@ const HD = {
     ['523', 'Operario A', 'OPERARIO', '', '', '1234', 'SI', '700'],
     ['524', 'Operario B', 'OPERARIO', '', '', '1234', 'SI', '700'],
     ['800', 'Calidad', 'OPERARIO', 'Calidad', '', '1234', 'SI', ''],
-    ['9003', 'Gerente Producción', 'GERENTE', 'Producción', '', '1234', 'SI', '']],
+    ['9003', 'Gerente Producción', 'GERENTE', 'Producción', '', '1234', 'SI', ''],
+    ['701', 'Líder 2 ALG2', 'LIDER', 'Logística', 'ALG2', '1234', 'SI', '9010'],
+    ['525', 'Operario C', 'OPERARIO', '', '', '1234', 'SI', '701']],
   'Almacenes': [['Almacén', 'Descripción', 'Planta', 'Tipo', 'Líder responsable', 'Incluir en conteo', 'Área']].concat(
     almacenes.map(a => [a, '', '', 'Interno', '', 'SI', alm.includes(a) ? 'Logística' : 'Producción'])),
   'Motivos': [['Código', 'Motivo'], ['M01', 'Error de conteo'], ['M02', 'Consumo no notificado']],
-  'Stock SAP': [['h']].concat(datos.stock.map(s => [s.material, '1000', s.descripcion, s.almacen, s.umb, s.lote, s.libre, 'ARS', s.valorLibre, 0, 0, s.calidad, s.valorCalidad, 0, 0, s.bloqueado, s.valorBloqueado, 0, 0])),
+  'Stock SAP': [['Material', 'Centro', 'Texto breve de material', 'Almacén', 'UMB', 'Lote', 'Libre utilización', 'Moneda', 'Valor libre util.',
+    'Trans./Trasl.', 'Valor trans.', 'En control calidad', 'Valor en insp. cal.', 'Stock no libre', 'Valor no libre', 'Bloqueado',
+    'Valor stock bloq.', 'Devoluciones', 'Valor stock bl. dev.']].concat(datos.stock.map(s => [s.material, '1000', s.descripcion, s.almacen, s.umb, s.lote, s.libre, 'ARS', s.valorLibre, 0, 0, s.calidad, s.valorCalidad, 0, 0, s.bloqueado, s.valorBloqueado, 0, 0])),
   'Excepciones': [['Almacén', 'Material', 'Tol', 'Min', 'Obs']],
   'Objetivos': [['h']], 'Resultados': [['h']], 'Justificaciones': [['h']], 'Aprobaciones': [['h']], 'Ajuste SAP': [['h']],
   'Simulación 2025': [['h']].concat(datos.sim.map(s => ['x', s.almacen, s.material, s.lote, s.estado, s.cantidad, '523']))

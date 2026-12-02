@@ -75,6 +75,7 @@ function apiLogin(legajo, pin) {
   var almacenes = u.almacenes && u.almacenes !== 'TODOS' ? u.almacenes : (jefe && jefe.almacenes && jefe.almacenes !== 'TODOS' ? jefe.almacenes : '');
   var sesion = {
     legajo: u.legajo, nombre: u.nombre, rol: u.rol, area: u.area || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
+    lider: u.rol === 'LIDER' ? u.legajo : (u.rol === 'OPERARIO' && jefe && jefe.rol === 'LIDER' ? jefe.legajo : ''),
     almacenes: (u.rol === 'JEFE' || u.rol === 'GERENTE' || u.rol === 'ANALISTA') ? [] :
       almacenes.split(/[,;\s]+/).map(function (a) { return a.trim(); }).filter(function (a) { return a; }),
     permisos: ROLES[u.rol]
@@ -90,6 +91,8 @@ function puede_(u, g) {
   if (u.rol === 'ANALISTA') return true;
   if (u.almacenes && u.almacenes.length && u.almacenes.indexOf(g.a) < 0 && u.area !== 'Calidad') return false;
   if (u.area && g.ar !== u.area) return false;
+  // Si el artículo está asignado a uno o más líderes, solo lo ven esos líderes y sus operarios.
+  if (u.lider && g.as && g.as.length && g.as.indexOf(u.lider) < 0) return false;
   return true;
 }
 
@@ -131,9 +134,15 @@ function apiIndice(token) {
   return { version: cat.version, materiales: m };
 }
 
+/** Estado de un artículo para el celular: estado, ronda a contar, marbetes y lotes ya cargados en esa ronda. */
 function estadoParaCelular_(x, r) {
-  var anteriores = (x.reg.porClave[r.clave] || []).filter(function (c) { return c.ronda === rondaParaContar_(r) - 1 && c.legajo === x.u.legajo; });
-  return { s: r.estado, r: rondaParaContar_(r), n: r.marbetes || 0, yo: anteriores.length > 0 };
+  var ronda = rondaParaContar_(r);
+  var propios = x.reg.porClave[r.clave] || [];
+  var enRonda = propios.filter(function (c) { return c.ronda === ronda; });
+  var lotes = {};
+  enRonda.forEach(function (c) { lotes[c.lote] = true; });
+  return { s: r.estado, r: ronda, n: enRonda.length, lc: Object.keys(lotes),
+    yo: propios.some(function (c) { return c.ronda === ronda - 1 && c.legajo === x.u.legajo; }) };
 }
 
 /** Artículos de un almacén para contar, ordenados por valor total del artículo. Sin cantidades de SAP. */
@@ -469,11 +478,10 @@ function apiArticulo(token, clave) {
   var motivoTexto = {};
   datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
   var stockLotes = {};
-  datos_(HOJAS.STOCK, 17).forEach(function (f) {
-    if (texto_(f[C_STOCK.almacen]) !== g.a || material_(f[C_STOCK.material]) !== g.m) return;
-    var col = g.e === 'Calidad' ? C_STOCK.calidad : g.e === 'Bloqueado' ? C_STOCK.bloqueado : C_STOCK.libre;
-    var l = texto_(f[C_STOCK.lote]);
-    stockLotes[l] = (stockLotes[l] || 0) + num_(f[col]);
+  leerStockSap_().forEach(function (f) {
+    if (f.almacen !== g.a || f.material !== g.m) return;
+    var cant = g.e === 'Calidad' ? f.calidad : g.e === 'Bloqueado' ? f.bloqueado : f.libre;
+    if (cant) stockLotes[f.lote] = (stockLotes[f.lote] || 0) + cant;
   });
   var contadoLotes = {};
   (x.reg.porClave[clave] || []).filter(function (c) { return c.ronda === r.ronda; }).forEach(function (c) {
