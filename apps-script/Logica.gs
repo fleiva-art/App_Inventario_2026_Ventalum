@@ -47,6 +47,7 @@ function normalizarArea_(v) {
   if (t.indexOf('LOG') >= 0 || t.indexOf('SUPPLY') >= 0) return 'Logística';
   if (t.indexOf('PROD') >= 0) return 'Producción';
   if (t.indexOf('CAL') >= 0) return 'Calidad';
+  if (t.indexOf('ING') >= 0) return 'Ingeniería';
   return '';
 }
 

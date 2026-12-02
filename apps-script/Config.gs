@@ -113,7 +113,7 @@ function leerUsuarios_() {
     reporta: ['REPORTA'], pin: ['PIN'], activo: ['ACTIVO']
   }).filter(function (u) { return String(u.legajo).trim(); }).map(function (u) {
     return {
-      legajo: String(u.legajo).trim(), nombre: String(u.nombre || ''), rol: rolInterno_(u.rol),
+      legajo: String(u.legajo).trim(), nombre: String(u.nombre || ''), rol: rolInterno_(u.rol), rolOriginal: String(u.rol || ''),
       areaTexto: String(u.area || ''), area: normalizarArea_(u.area), almacenes: normalizarTexto_(u.almacenes),
       reporta: String(u.reporta || '').trim(), pin: String(u.pin).trim(), activo: normalizarTexto_(u.activo) !== 'NO'
     };
@@ -284,6 +284,18 @@ function mb52DesdeMatriz_(lineas) {
 
 /** Nombres de rol que se pueden usar en la pestaña Usuarios. "Personal de planta" es el operario. */
 var ROL_TEXTO = { OPERARIO: 'Personal de planta', LIDER: 'Líder', JEFE: 'Jefe', GERENTE: 'Gerente', ANALISTA: 'Analista' };
+/** "Personal de Logística", "Personal de Calidad"... El área sale del nombre del rol si la columna Área está vacía. */
+var PERSONAL = { PLANTA: ['Personal de planta', 'Producción'], PRODUCCION: ['Personal de Producción', 'Producción'],
+  LOGISTICA: ['Personal de Logística', 'Logística'], CALIDAD: ['Personal de Calidad', 'Calidad'], INGENIERIA: ['Personal de Ingeniería', 'Ingeniería'] };
+function personalDe_(v) {
+  var t = normalizarTexto_(v).replace(/Á/g, 'A').replace(/É/g, 'E').replace(/Í/g, 'I').replace(/Ó/g, 'O').replace(/Ú/g, 'U');
+  var m = t.match(/^PERSONAL( DE)? (\w+)/);
+  return m && PERSONAL[m[2]] ? PERSONAL[m[2]] : null;
+}
+function rolTexto_(u) {
+  if (u.rol === 'OPERARIO') { var p = personalDe_(u.rolOriginal); return p ? p[0] : 'Personal de planta'; }
+  return ROL_TEXTO[u.rol] || u.rol;
+}
 function rolInterno_(v) {
   var r = normalizarTexto_(v).replace(/Í/g, 'I');
   if (!r || r.indexOf('PERSONAL') === 0 || r === 'OPERARIO') return 'OPERARIO';

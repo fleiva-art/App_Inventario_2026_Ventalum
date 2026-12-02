@@ -48,8 +48,8 @@ El día del inventario, con la MB52 del congelamiento: importar y después **2. 
 
 | Columna | Uso |
 |---|---|
-| Rol | PERSONAL DE PLANTA, LIDER, JEFE, GERENTE o ANALISTA (también se acepta OPERARIO) |
-| Área | Logística, Producción o Calidad (el analista puede quedar vacío) |
+| Rol | Personal de Producción, Personal de Logística, Personal de Calidad, Personal de Ingeniería, LIDER, JEFE, GERENTE o ANALISTA (también se acepta OPERARIO). Si el Área está vacía, la del personal sale del nombre del rol |
+| Área | Logística (o Supply Chain), Producción, Calidad o Ingeniería (el analista puede quedar vacío) |
 | Almacenes asignados | Para líderes, separados por coma. El operario puede dejarlo vacío y hereda los de su líder |
 | Reporta a (legajo) | Legajo del líder o jefe |
 | PIN | 4 a 6 dígitos. Después de 5 intentos fallidos el legajo se bloquea 10 minutos |

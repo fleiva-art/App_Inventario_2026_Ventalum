@@ -68,6 +68,7 @@ function apiLogin(legajo, pin) {
   var coinciden = usuarios.filter(function (x) { return x.legajo === legajo && x.activo; });
   if (coinciden.length > 1) throw new Error('El legajo ' + legajo + ' está repetido en la pestaña Usuarios. Avisale al analista.');
   var u = coinciden[0];
+  if (u && !u.pin) throw new Error('Tu usuario no tiene PIN cargado. Pedile al analista que te asigne el PIN inicial.');
   if (!u || u.pin !== String(pin || '').trim()) {
     cache.put('int_' + legajo, String(intentos + 1), 600);
     throw new Error('Legajo o PIN incorrecto.');
@@ -78,7 +79,8 @@ function apiLogin(legajo, pin) {
   var jefe = u.reporta ? usuarios.filter(function (x) { return x.legajo === u.reporta; })[0] : null;
   var almacenes = u.almacenes && u.almacenes !== 'TODOS' ? u.almacenes : (jefe && jefe.almacenes && jefe.almacenes !== 'TODOS' ? jefe.almacenes : '');
   var sesion = {
-    legajo: u.legajo, nombre: u.nombre, rol: u.rol, rolTexto: ROL_TEXTO[u.rol] || u.rol, area: u.area || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
+    legajo: u.legajo, nombre: u.nombre, rol: u.rol, rolTexto: rolTexto_(u),
+    area: u.area || (personalDe_(u.rolOriginal) || [])[1] || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
     lider: u.rol === 'LIDER' ? u.legajo : (u.rol === 'OPERARIO' && jefe && jefe.rol === 'LIDER' ? jefe.legajo : ''),
     almacenes: (u.rol === 'JEFE' || u.rol === 'GERENTE' || u.rol === 'ANALISTA') ? [] :
       almacenes.split(/[,;\s]+/).map(function (a) { return a.trim(); }).filter(function (a) { return a; }),

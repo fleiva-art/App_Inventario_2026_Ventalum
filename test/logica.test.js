@@ -42,6 +42,7 @@ assert.strictEqual(L.tipoDeLote_('', [], ['', '']), 'NO_APLICA');
 assert.strictEqual(L.areaDeGrupo_('PRD1', 'Calidad', { PRD1: 'Producción' }), 'Calidad');
 assert.strictEqual(L.areaDeGrupo_('ALG1', 'Libre', { ALG1: 'Logística' }), 'Logística');
 assert.strictEqual(L.normalizarArea_('Supply Chain'), 'Logística');
+assert.strictEqual(L.normalizarArea_('Ingenieria'), 'Ingeniería');
 
 // Varios marbetes por artículo (posiciones) y cierre
 const g = { cantidad: 100, precio: 100000, clase: 'A', umb: 'UN' };
