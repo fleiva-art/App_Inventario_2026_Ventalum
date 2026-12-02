@@ -3,7 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Inventario Ventalum</title>
+<title>App Inventario 2026 · Ventalum</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<meta name="theme-color" content="#1F3864">
 <!--LIBS-->
 <script src="lib/html5-qrcode.min.js"></script>
 <script src="lib/qrcode.min.js"></script>
@@ -31,6 +35,8 @@
   header button { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.5); padding:8px 10px; font-size:14px; }
   .cola { font-size:12px; padding:4px 8px; border-radius:10px; background:rgba(255,255,255,.15); white-space:nowrap; }
   .cola.pend { background:#fbb315; color:#1d2939; }
+  .cola.error { background:#f8d7da; color:#8a1c1c; }
+  .cola { cursor:pointer; }
   nav { display:flex; gap:6px; padding:8px 12px; background:#fff; border-bottom:1px solid var(--borde); overflow-x:auto; position:sticky; top:56px; z-index:19; }
   nav button { background:#fff; color:var(--azul); border:1px solid var(--borde); white-space:nowrap; }
   nav button.activo { background:var(--azul); color:#fff; border-color:var(--azul); }
@@ -109,7 +115,7 @@
 <header>
   <img id="logo" alt="Ventalum" class="oculto">
   <div class="quien"><b id="titulo">Inventario Ventalum</b><span id="subtitulo"></span></div>
-  <span id="cola" class="cola oculto"></span>
+  <span id="cola" class="cola oculto" data-act="verCola" role="button" tabindex="0"></span>
   <button id="btnSalir" class="oculto" data-act="salir">Salir</button>
 </header>
 <nav id="menu" class="oculto"></nav>
@@ -149,13 +155,13 @@ function llamar(fn) {
   var args = Array.prototype.slice.call(arguments, 1);
   if (window.google && google.script && google.script.run) {
     return new Promise(function (ok, mal) {
-      google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { mal(new Error((e && e.message) || String(e))); }).llamar(fn, args);
+      google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { var x = new Error((e && e.message) || String(e)); x.servidor = true; mal(x); }).llamar(fn, args);
     });
   }
   if (!window.API_URL) return Promise.reject(new Error('Falta configurar la dirección del servicio (config.js).'));
   return fetch(window.API_URL, { method: 'POST', body: JSON.stringify({ fn: fn, args: args }) })
     .then(function (r) { return r.json(); })
-    .then(function (j) { if (!j.ok) throw new Error(j.error); return j.data; });
+    .then(function (j) { if (!j.ok) { var e = new Error(j.error); e.servidor = true; throw e; } return j.data; });
 }
 function api(fn) {
   var args = arguments;
@@ -287,21 +293,57 @@ function cargarIndice(version) {
    Cola de envío: el operario no espera al servidor
    ========================================================================= */
 function mostrarCola() {
-  var c = $('cola');
+  var c = $('cola'), n = S.cola.length;
   c.classList.remove('oculto');
-  c.classList.toggle('pend', S.cola.length > 0);
-  c.textContent = S.cola.length ? '⟳ ' + S.cola.length + ' por enviar' : '✓ Al día';
+  c.classList.toggle('pend', n > 0 && !S.errorCola);
+  c.classList.toggle('error', n > 0 && !!S.errorCola);
+  c.textContent = n ? (S.errorCola ? '⚠ ' : S.enviando ? '⟳ Enviando ' : '⟳ ') + n + ' por enviar' : '✓ Al día';
 }
-function encolar(item) { S.cola.push(item); guardar('inv_cola', S.cola); mostrarCola(); enviarCola(); }
+function encolar(item) { item.encolado = Date.now(); S.cola.push(item); guardar('inv_cola', S.cola); mostrarCola(); enviarCola(); }
+function articuloDe(clave) { return S.cat && clave ? S.cat.articulos.filter(function (a) { return a.k === clave; })[0] : null; }
+function reintentar(espera, e) {
+  S.enviando = false;
+  if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(); return; }
+  var msg = e ? (e.servidor ? 'El servidor respondió: ' + e.message : 'Sin conexión con el servidor') : '';
+  if (msg && msg !== S.errorCola && e.servidor) aviso('<b>No se pudieron enviar los marbetes.</b> ' + esc(e.message) + '. Se reintenta solo; si sigue, avisale al analista.', 'mal', 12000);
+  S.errorCola = msg;
+  var t = Math.min((espera || 3000) * 2, 60000);
+  S.proximoIntento = Date.now() + (espera || 3000);
+  mostrarCola();
+  clearTimeout(S.timerCola);
+  S.timerCola = setTimeout(function () { enviarCola(t); }, espera || 3000);
+}
+/** Envía la cola en orden: los marbetes en tandas de hasta 15 y los cierres de artículo de a uno. */
 function enviarCola(espera) {
   if (S.enviando || !S.cola.length || !S.token) return;
-  S.enviando = true;
-  var lote = S.cola.slice(0, 15);
+  S.enviando = true; S.ultimoIntento = Date.now(); mostrarCola();
+  var primero = S.cola[0];
+  if (primero.accion === 'cerrar') {
+    llamar('cerrarArticulo', S.token, primero.clave).then(function (r) {
+      S.enviando = false; S.errorCola = '';
+      S.cola.shift(); guardar('inv_cola', S.cola);
+      var a = articuloDe(primero.clave);
+      if (a && r.st) a.st = r.st;
+      aviso('<b>' + esc(a ? a.m : 'Artículo') + ' terminado.</b> ' + esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 9000);
+      mostrarCola(); if (S.vistaLista) dibujarLista();
+      enviarCola();
+    }, function (e) {
+      if (e.servidor && String(e.message).indexOf('SESION_VENCIDA') < 0) {
+        S.enviando = false; S.cola.shift(); guardar('inv_cola', S.cola);
+        aviso('No se pudo terminar el artículo: ' + esc(e.message), 'aviso', 9000);
+        mostrarCola(); enviarCola(); return;
+      }
+      reintentar(espera, e);
+    });
+    return;
+  }
+  var lote = [];
+  for (var i = 0; i < S.cola.length && lote.length < 15 && S.cola[i].accion !== 'cerrar'; i++) lote.push(S.cola[i]);
   llamar('registrar', S.token, lote).then(function (res) {
-    S.enviando = false;
+    S.enviando = false; S.errorCola = '';
     res.forEach(function (r) {
       S.cola = S.cola.filter(function (x) { return x.numero !== r.numero; });
-      var art = S.cat && r.clave ? S.cat.articulos.filter(function (a) { return a.k === r.clave; })[0] : null;
+      var art = articuloDe(r.clave);
       if (!r.ok) { aviso('<b>Marbete ' + esc(r.numero) + ' no se guardó:</b> ' + esc(r.error), 'mal', 12000); return; }
       if (art && r.st) art.st = r.st;
       if (r.estado === 'RECONTAR') aviso('<b>Recontar ' + esc(art ? art.m : '') + '</b>: ' + esc(r.mensaje), 'mal', 10000);
@@ -310,13 +352,26 @@ function enviarCola(espera) {
     guardar('inv_cola', S.cola); mostrarCola();
     if (S.vistaLista) dibujarLista();
     if (S.cola.length) enviarCola();
-  }, function (e) {
-    S.enviando = false;
-    if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados.', 'mal'); salir(); return; }
-    var t = Math.min((espera || 5000) * 2, 60000);
-    setTimeout(function () { enviarCola(t); }, espera || 5000);
-  });
+  }, function (e) { reintentar(espera, e); });
 }
+ACC.verCola = function () {
+  var h = '<h2 style="margin-top:0;padding-right:80px">Envío de marbetes</h2>';
+  if (!S.cola.length) h += '<div class="msg ok">Todo enviado. Los marbetes ya están en el Sheets.</div>';
+  else {
+    h += '<p>Los marbetes se guardan primero en el celular y se envían solos al servidor, normalmente en 2 a 5 segundos. Mientras tanto podés seguir contando.</p>';
+    if (S.enviando) h += '<div class="msg info">Enviando ahora…</div>';
+    else if (S.errorCola) h += '<div class="msg mal">' + esc(S.errorCola) + '. Próximo intento en ' + Math.max(0, Math.round((S.proximoIntento - Date.now()) / 1000)) + ' s.</div>';
+    h += '<div class="tabla"><table><tr><th>Marbete</th><th>Material</th><th>Lote</th><th class="n">Cantidad</th><th>Hace</th></tr>' +
+      S.cola.map(function (c) {
+        var hace = c.encolado ? Math.round((Date.now() - c.encolado) / 1000) + ' s' : '';
+        return c.accion === 'cerrar' ? '<tr><td colspan="4">Terminar artículo ' + esc(c.clave.split('|')[1]) + '</td><td>' + hace + '</td></tr>'
+          : '<tr><td>' + esc(c.numero) + '</td><td>' + esc(c.material) + '</td><td>' + esc(c.lote || 'sin lote') + '</td><td class="n">' + esc(c.cantidad) + '</td><td>' + hace + '</td></tr>';
+      }).join('') + '</table></div>' +
+      '<button class="grande" data-act="reintentarCola" style="margin-top:12px">Reintentar ahora</button>';
+  }
+  abrirModal(h);
+};
+ACC.reintentarCola = function () { clearTimeout(S.timerCola); S.errorCola = ''; enviarCola(); setTimeout(ACC.verCola, 1500); };
 window.addEventListener('online', function () { enviarCola(); });
 
 /* =========================================================================
@@ -350,7 +405,7 @@ function pantallaLista() {
     '<div class="fila">' + (multiple ? '<button class="sec chico" data-act="ir" data-arg="contar">‹ Almacenes</button>' : '') +
     '<h2 class="crece" style="margin:0">' + S.almacen + '</h2></div>' +
     '<div id="resumen" class="sub" style="margin:6px 0"></div>' +
-    '<button class="grande" data-act="escanear">Escanear QR</button>' +
+    '<div class="fila"><button class="grande crece" data-act="escanear">Escanear QR</button><button class="grande sec crece" data-act="manual">Cargar sin QR</button></div>' +
     '<input id="buscar" placeholder="Buscar artículo por código o descripción" value="' + esc(S.busqueda) + '" autocomplete="off">' +
     '<div id="filtros" class="fila envolver" style="margin-top:10px"></div>' +
     '<div id="lista"></div>';
@@ -358,6 +413,11 @@ function pantallaLista() {
   dibujarLista();
 }
 ACC.filtro = function (f) { S.filtro = f; dibujarLista(); };
+ACC.manual = function () {
+  var b = $('buscar');
+  b.scrollIntoView({ block: 'start' }); b.focus();
+  aviso('Escribí el código o parte de la descripción y tocá el artículo para cargarlo.', 'info', 5000);
+};
 function dibujarLista() {
   if (!$('lista') || !S.cat) return;
   var arts = S.cat.articulos;
@@ -419,7 +479,6 @@ function abrirLector(alLeer) {
     '<div id="ultimo"></div><div id="lector" style="margin-top:10px"></div>' +
     '<p class="sub">Apuntá al QR del formulario o de la etiqueta. Si la cámara no abre, sacá una foto del QR:</p>' +
     '<input type="file" accept="image/*" capture="environment" id="fotoQR">';
-  if (S.ultimoGuardado) $('ultimo').innerHTML = '<div class="msg ok">Guardado. Marbete N° <b>' + esc(S.ultimoGuardado) + '</b>: escribilo en el formulario.</div>';
   $('fotoQR').addEventListener('change', function (e) {
     var f = e.target.files[0]; if (!f) return;
     // El lector necesita un elemento visible en la página para analizar la foto.
@@ -468,9 +527,9 @@ function pantallaCarga(a, previo) {
   S.vistaLista = false; S.art = a;
   var ops = opcionesLote(a);
   var loteQR = '';
-  if (ops && previo.partes) {
+  if (ops && (previo.partes || previo.lote)) {
     var validos = ops.propios.concat(ops.otros.map(function (x) { return x[1]; }));
-    loteQR = previo.partes.filter(function (p) { return validos.indexOf(p) >= 0; })[0] || '';
+    loteQR = previo.lote && validos.indexOf(previo.lote) >= 0 ? previo.lote : (previo.partes || []).filter(function (p) { return validos.indexOf(p) >= 0; })[0] || '';
   }
   var reconteo = a.st.r > 1 && ['RECONTAR', 'EN RECONTEO'].indexOf(a.st.s) >= 0;
   var bloqueado = a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA';
@@ -492,17 +551,16 @@ function pantallaCarga(a, previo) {
     (a.f ? '<div class="msg aviso">Este material no tiene stock SAP en ' + esc(S.almacen) + '. Quedará marcado para revisar.</div>' : '') +
     '<div class="tarjeta"><div style="font-size:20px"><b>' + esc(a.m) + '</b></div><div>' + esc(a.d) + '</div>' +
     '<div class="sub" style="margin-top:6px">' + esc(S.almacen) + ' · ' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + a.e + '</b>' : '') +
-    ' · <span class="chip ' + a.c + '">' + a.c + '</span>' + (a.st.n ? ' · ' + a.st.n + ' marbete(s) en esta ronda' : '') + '</div></div>' +
+    ' · <span class="chip ' + a.c + '">' + a.c + '</span>' + (a.st.r > 1 ? ' · Ronda ' + a.st.r : '') + ' · ' + (a.st.n || 0) + ' marbete(s) cargado(s) en esta ronda</div></div>' +
     (ops ? selLote : '<p class="sub">Material sin lote.</p>') +
     '<label for="cant">Cantidad contada (' + esc(a.u) + ')</label>' +
     '<input id="cant" class="cantidad" type="number" inputmode="decimal" step="any" min="0">' +
     '<label for="obs">Observación (opcional)</label><input id="obs" placeholder="Ej: posición rack 4-B, caja abierta">' +
-    '<button class="grande ok" data-act="guardar" data-arg="1"' + (bloqueado || cerrado ? ' disabled' : '') + '>Guardar y escanear el siguiente</button>' +
-    '<button class="grande sec" data-act="guardar" data-arg="0"' + (bloqueado || cerrado ? ' disabled' : '') + '>Guardar</button>' +
+    '<button class="grande ok" data-act="guardar"' + (bloqueado || cerrado ? ' disabled' : '') + '>Guardar</button>' +
     (puedeCerrar ? '<button class="grande sec" data-act="cerrarArt" data-arg="' + esc(a.k) + '">No hay más posiciones de este artículo</button>' : '');
   setTimeout(function () { var c = $('cant'); if (c && (!ops || $('lote').value)) c.focus(); }, 150);
 }
-ACC.guardar = function (seguir) {
+ACC.guardar = function () {
   var a = S.art, cant = String($('cant').value).replace(',', '.');
   if (cant === '' || isNaN(Number(cant)) || Number(cant) < 0) { aviso('Ingresá la cantidad. Si no hay material, poné 0.', 'mal'); return; }
   var lote = '';
@@ -515,26 +573,68 @@ ACC.guardar = function (seguir) {
       lote = '';
     }
   }
+  var numero = registrarLocal(a, lote, cant, $('obs').value.trim(), 'APP');
+  pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant });
+};
+/** Agrega el marbete a la cola y actualiza el artículo en el celular. Devuelve el número de marbete. */
+function registrarLocal(a, lote, cant, obs, origen) {
   var numero = S.usuario.legajo + '-' + (++S.seq);
   guardar('inv_seq_' + S.usuario.legajo, String(S.seq));
-  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant,
-    observacion: $('obs').value.trim(), origen: 'APP' });
-  if (!S.cat.articulos.filter(function (x) { return x.k === a.k; })[0]) S.cat.articulos.push(a);
-  a.st = { s: a.st.s === 'PENDIENTE' || a.st.s === 'RECONTAR' ? 'ENVIANDO' : a.st.s, r: a.st.r, n: (a.st.n || 0) + 1, yo: a.st.yo };
-  S.ultimoGuardado = numero;
-  if (seguir === '1') abrirLector(leidoQR);
-  else { pantallaLista(); aviso('Guardado. Marbete N° <b>' + esc(numero) + '</b>: escribilo en el formulario.', 'ok', 8000); }
+  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant, observacion: obs, origen: origen });
+  if (!articuloDe(a.k)) S.cat.articulos.push(a);
+  var lc = (a.st.lc || []).slice();
+  if (lc.indexOf(lote) < 0) lc.push(lote);
+  a.st = { s: a.st.s === 'PENDIENTE' || a.st.s === 'RECONTAR' ? 'ENVIANDO' : a.st.s, r: a.st.r, n: (a.st.n || 0) + 1, yo: a.st.yo, lc: lc };
+  return numero;
+}
+/** Después de guardar: confirma el número de marbete, muestra los lotes que faltan y pregunta cómo seguir. */
+function pantallaGuardado(a, ultimo) {
+  S.vistaLista = false; S.art = a; S.ultimoGuardado = ultimo.numero; S.ultimoInfo = ultimo;
+  var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
+  var terminado = S.cola.some(function (c) { return c.accion === 'cerrar' && c.clave === a.k; });
+  var h = '<div class="msg ok" style="font-size:18px"><b>Datos guardados</b><br>Marbete N° <span class="numero">' + esc(ultimo.numero) + '</span><br>Escribí este número en el formulario.</div>' +
+    '<div class="tarjeta"><b>' + esc(a.m) + '</b> · ' + esc(a.d) + '<div class="sub">Lote ' + esc(ultimo.lote || 'sin lote') + ' · ' + n(ultimo.cantidad) + ' ' + esc(a.u) +
+    ' · ' + (a.st.n || 0) + ' marbete(s) de este artículo en esta ronda</div></div>';
+  if (faltan.length && !terminado) {
+    h += '<h3>Lotes de este artículo que faltan cargar</h3><p class="sub">Si encontrás el lote, cargalo. Si no hay, marcá "No hay" y seguís.</p>' +
+      faltan.map(function (l) {
+        return '<div class="tarjeta fila"><div class="crece"><b>Lote ' + esc(l) + '</b></div>' +
+          '<button class="chico" data-act="cargarLote" data-arg="' + esc(l) + '">Cargar</button>' +
+          '<button class="chico sec" data-act="noHayLote" data-arg="' + esc(l) + '">No hay</button></div>';
+      }).join('');
+  }
+  if (!terminado) {
+    h += '<h3>¿Hay más posiciones de este artículo?</h3>' +
+      '<div class="fila"><button class="grande sec crece" data-act="otraPosicion">Sí, cargar otra</button>' +
+      '<button class="grande sec crece" data-act="terminarArt">No, terminé</button></div>';
+  } else {
+    h += '<div class="msg info">Artículo terminado. La app lo evalúa en cuanto se envíen sus marbetes.</div>';
+  }
+  h += '<h3>¿Desea continuar?</h3><div class="fila"><button class="grande ok crece" data-act="escanear">Escanear el siguiente</button>' +
+    '<button class="grande sec crece" data-act="volverLista">Volver a la lista</button></div>';
+  $('vista').innerHTML = h;
+  window.scrollTo(0, 0);
+}
+ACC.cargarLote = function (l) { pantallaCarga(S.art, { lote: l }); };
+ACC.otraPosicion = function () { pantallaCarga(S.art, {}); };
+ACC.noHayLote = function (l) {
+  var a = S.art;
+  var numero = registrarLocal(a, l, '0', 'No hay stock de este lote', 'NO_HAY');
+  aviso('Lote ' + esc(l) + ' registrado en 0 (marbete ' + esc(numero) + ').', 'info', 4000);
+  pantallaGuardado(a, { numero: numero, lote: l, cantidad: 0 });
+};
+ACC.terminarArt = function () {
+  var a = S.art;
+  var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
+  if (faltan.length && !confirm('Quedan ' + faltan.length + ' lote(s) sin cargar (' + faltan.join(', ') + '). Si terminás, se toman como no encontrados. ¿Terminar el artículo?')) return;
+  encolar({ accion: 'cerrar', clave: a.k, numero: 'cerrar-' + a.k + '-' + Date.now() });
+  pantallaGuardado(a, S.ultimoInfo);
 };
 ACC.cerrarArt = function (k) {
   if (!confirm('¿Confirmás que no hay más posiciones de este artículo en ' + S.almacen + '?')) return;
-  var pendientes = S.cola.filter(function (c) { return c.clave === k; }).length;
-  if (pendientes) { aviso('Esperá a que se envíen los marbetes de este artículo y volvé a intentar.', 'aviso'); enviarCola(); return; }
-  api('cerrarArticulo', S.token, k).then(function (r) {
-    var a = S.cat.articulos.filter(function (x) { return x.k === k; })[0];
-    if (a) a.st = r.st;
-    aviso(esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 8000);
-    pantallaLista();
-  }).catch(error);
+  encolar({ accion: 'cerrar', clave: k, numero: 'cerrar-' + k + '-' + Date.now() });
+  aviso('Listo: el artículo se evalúa en cuanto se envíen sus marbetes.', 'info', 6000);
+  pantallaLista();
 };
 
 /* =========================================================================
@@ -910,7 +1010,7 @@ ACC.imprimirMarb = function () {
   api('marbetes', S.token, $('mAlmI').value, $('mNo').checked).then(function (l) {
     if (!l.length) { $('pInfo').innerHTML = '<div class="msg aviso">No hay marbetes con ese filtro.</div>'; return; }
     armarHojas(l, function (m, id) {
-      return '<div class="cab"><span>VENTALUM · Marbete N° ' + esc(m.numero) + '</span><span>' + esc(m.almacen) + (m.ronda > 1 ? ' · Reconteo' : '') + '</span></div>' +
+      return '<div class="cab"><span>' + (LOGO_SRC ? '<img class="logo-print" src="' + LOGO_SRC + '" alt=""> ' : 'VENTALUM · ') + 'Marbete N° ' + esc(m.numero) + '</span><span>' + esc(m.almacen) + (m.ronda > 1 ? ' · Reconteo' : '') + '</span></div>' +
         '<div class="cuerpo"><div class="qr" id="' + id + '"></div><div><div class="codigo">' + esc(m.material) + '</div><div>' + esc(String(m.descripcion).slice(0, 70)) + '</div>' +
         '<div>Lote: <b>' + esc(m.lote || 'sin lote') + '</b></div><div class="cant">' + n(m.cantidad) + ' ' + esc(m.umb) + '</div></div></div>' +
         '<div class="sub">Contó: ' + esc(m.nombre) + ' · ' + esc(m.fecha) + '</div>';
