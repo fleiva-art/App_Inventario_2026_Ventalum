@@ -7,6 +7,8 @@ Hoja.prototype = {
   getLastRow() { for (let i = this.d.length - 1; i >= 0; i--) if (this.d[i] && this.d[i].some(v => v !== '' && v !== null && v !== undefined)) return i + 1; return 0; },
   getLastColumn() { return Math.max(1, ...this.d.map(r => { let k = (r || []).length; while (k > 0 && (r[k - 1] === '' || r[k - 1] === undefined)) k--; return k; })); },
   getMaxRows() { return Math.max(this.max, this.d.length); },
+  getDataRange() { return this.getRange(1, 1, Math.max(this.getLastRow(), 1), this.getLastColumn()); },
+  deleteRow(n) { this.d.splice(n - 1, 1); },
   insertRowsAfter(_, n) { this.max += n; },
   setFrozenRows() {},
   appendRow(v) { const r = this.getLastRow(); this.d[r] = v.map(x => typeof x === 'string' && x[0] === "'" ? x.slice(1) : x); },
@@ -18,6 +20,7 @@ Hoja.prototype = {
       getValues() { const out = []; for (let i = 0; i < nf; i++) { const r = h.d[fil - 1 + i] || []; out.push(Array.from({ length: nc }, (_, j) => r[co - 1 + j] === undefined ? '' : r[co - 1 + j])); } return out; },
       setValues(v) { for (let i = 0; i < nf; i++) { h.d[fil - 1 + i] = h.d[fil - 1 + i] || []; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = v[i][j]; } return rango; },
       setValue(v) { return rango.setValues([[v]]); },
+      setNumberFormat() { return rango; },
       clearContent() { for (let i = 0; i < nf; i++) { if (!h.d[fil - 1 + i]) continue; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = ''; } return rango; }
     });
     return rango;
@@ -29,7 +32,7 @@ const HD = {
   'Config': [['Parámetros'], [''], ['Parámetro', 'Valor'], ['Corte clase A (% del valor acumulado)', 0.8], ['Corte clase B (% del valor acumulado)', 0.95],
     ['Tolerancia clase A', 0.01], ['Tolerancia clase B', 0.03], ['Tolerancia clase C', 0.05], ['Tolerancia adicional KG, L, M, M2', 0.02],
     ['Diferencia mínima para reconteo ($)', 50000], ['Diferencia que siempre pide reconteo ($)', 1000000], ['Conteos antes de justificar', 2],
-    ['Aprobaciones habilitadas', 'NO'], ['Centro SAP', '1000']],
+    ['Aprobaciones habilitadas', 'NO'], ['Centro SAP', '1000'], ['PIN inicial', '1234'], ['Minutos para avisar posible doble conteo', 15]],
   'Usuarios': [['Legajo', 'Nombre', 'Rol', 'Área', 'Almacenes asignados', 'PIN', 'Activo', 'Reporta a (legajo)'],
     ['9001', 'Analista', 'ANALISTA', 'PCP', 'TODOS', '1234', 'SI', ''],
     ['9002', 'Gerente SC', 'GERENTE', 'Supply Chain', 'TODOS', '1234', 'SI', ''],

@@ -67,6 +67,17 @@ assert.strictEqual(d(c2, { 1: true, 2: true }, [{ fecha: 10 }, { fecha: 40 }], [
 // Reparto por lote para SAP
 const rep = L.repartirPorLote_(['L1', 'L2'], [{ lote: 'L1', cantidad: 5, tipoLote: 'SAP' }, { lote: 'L1', cantidad: 3, tipoLote: 'SAP' }, { lote: '', cantidad: 2, tipoLote: 'SIN_LOTE' }]);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(rep)), [{ lote: 'L1', cantidad: 8, tipoLote: 'SAP' }, { lote: 'L2', cantidad: 0, tipoLote: 'SAP' }, { lote: '', cantidad: 2, tipoLote: 'SIN_LOTE' }]);
+// Posible doble conteo
+const prev = [{ numero: 'A-1', ronda: 1, lote: 'L1', fecha: 1000, legajo: '1', cantidad: 5 }];
+assert(L.posibleDuplicado_(prev, { numero: 'B-1', ronda: 1, lote: 'L1', fecha: 1000 + 5 * 60000, legajo: '2', cantidad: 9 }, 15), 'otra persona, mismo lote');
+assert(!L.posibleDuplicado_(prev, { numero: 'A-2', ronda: 1, lote: 'L1', fecha: 1000 + 60000, legajo: '1', cantidad: 9 }, 15), 'misma persona, otra cantidad');
+assert(L.posibleDuplicado_(prev, { numero: 'A-2', ronda: 1, lote: 'L1', fecha: 1000 + 60000, legajo: '1', cantidad: 5 }, 15), 'misma persona, misma cantidad');
+assert(!L.posibleDuplicado_(prev, { numero: 'B-1', ronda: 1, lote: 'L1', fecha: 1000 + 20 * 60000, legajo: '2', cantidad: 5 }, 15), 'pasados 15 minutos');
+assert(!L.posibleDuplicado_(prev, { numero: 'B-1', ronda: 1, lote: 'L2', fecha: 1000, legajo: '2', cantidad: 5 }, 15), 'otro lote');
+assert(!L.posibleDuplicado_(prev, { numero: 'B-1', ronda: 2, lote: 'L1', fecha: 1000, legajo: '2', cantidad: 5 }, 15), 'otra ronda');
+// PIN
+assert.strictEqual(L.problemaPin_('582913', '523', '1234'), '');
+['1234', '0000', '4321', '6789', '523', '12', 'abcd', '1234567'].forEach(p => assert(L.problemaPin_(p, '523', '1234'), 'rechaza ' + p));
 console.log('Casos unitarios OK');
 
 if (process.argv[2]) {

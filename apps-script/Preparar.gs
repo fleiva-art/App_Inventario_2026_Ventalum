@@ -19,6 +19,7 @@ function onOpen() {
     .addItem('Generar lista de ajuste SAP', 'menuGenerarAjuste')
     .addSeparator()
     .addSubMenu(ui.createMenu('Pruebas')
+      .addItem('Medir velocidad del servidor', 'menuMedirVelocidad')
       .addItem('Simular conteos con datos 2025', 'menuSimular2025')
       .addItem('Borrar marbetes, cierres, justificaciones y aprobaciones', 'menuBorrarRegistros'))
     .addItem('Link de la app', 'menuLinkApp')
@@ -146,7 +147,7 @@ function menuSimular2025() {
     var leg = String(f[6] || 'SIM');
     var n = (reg.maxPorLegajo[leg] = (reg.maxPorLegajo[leg] || 0) + 1);
     filas.push([leg + '-' + n, fecha, alm, mat, info.d, lote, tipo, est, 1, num_(f[5]), info.u, leg, 'Simulación 2025', 'SIMULACION',
-      'Marbete 2025 N° ' + f[0], '', '']);
+      'Marbete 2025 N° ' + f[0], '', '', '']);
   });
   escribirRegistros_(filas);
   recalcularTodo_();
@@ -319,4 +320,49 @@ function menuArmarAsignacion() {
     ' asignaciones anteriores conservadas.\n\nCompletá la columna "Líder (legajo)" (amarilla). Podés poner varios legajos separados por coma. ' +
     'Los artículos sin líder los ven todos los líderes del almacén.\n\nDespués de completar: Inventario > Recalcular resultados.',
     SpreadsheetApp.getUi().ButtonSet.OK);
+}
+
+/**
+ * Mide cuánto tarda el servidor: lectura de datos y una carga de prueba de 30 marbetes que después se borra.
+ * Con el tiempo que el servidor queda bloqueado por marbete se estima cuántos marbetes por minuto soporta.
+ */
+function menuMedirVelocidad() {
+  var ui = SpreadsheetApp.getUi();
+  var r = ui.alert('Medir velocidad', 'Se cargan 30 marbetes de prueba (origen PRUEBA) y después se borran solos. Tarda 1 a 2 minutos. ¿Seguir?', ui.ButtonSet.YES_NO);
+  if (r !== ui.Button.YES) return;
+  var medir = function (f) { var t = Date.now(); f(); return Date.now() - t; };
+  var tCat = medir(function () { invalidarCatalogo_(); catalogo_(); });
+  var tCatCache = medir(function () { catalogo_(); });
+  var tReg = medir(function () { cargarRegistros_(); });
+  var cat = catalogo_();
+  var token = 'prueba-' + Date.now();
+  CacheService.getScriptCache().put('s_' + token, JSON.stringify({ legajo: 'PRUEBA', nombre: 'Prueba de velocidad', rol: 'ANALISTA', area: '',
+    almacenes: [], permisos: ROLES.ANALISTA }), 600);
+  var claves = Object.keys(cat.grupos).filter(function (k) { return cat.grupos[k].c === 'A'; }).slice(0, 30);
+  var tiempos = [], prefijo = 'PRUEBA' + Date.now() + '-';
+  claves.forEach(function (k, i) {
+    var g = cat.grupos[k];
+    var t = Date.now();
+    apiRegistrar(token, [{ numero: prefijo + i, almacen: g.a, material: g.m, lote: g.l[0] || '', estado: g.e, cantidad: 1, origen: 'PRUEBA' }]);
+    tiempos.push(Date.now() - t);
+  });
+  var recientes = JSON.parse(CacheService.getScriptCache().get('tiempos') || '[]').slice(-claves.length);
+  var bloqueo = recientes.reduce(function (s, x) { return s + x[3]; }, 0) / Math.max(1, recientes.length);
+  // Borrar los marbetes de prueba
+  var h = hoja_(HOJAS.REGISTRO);
+  var nums = h.getRange(2, 1, Math.max(h.getLastRow() - 1, 1), 1).getValues();
+  for (var i = nums.length - 1; i >= 0; i--) if (String(nums[i][0]).indexOf(prefijo) === 0) h.deleteRow(i + 2);
+  recalcularTodo_();
+  var prom = tiempos.reduce(function (s, x) { return s + x; }, 0) / Math.max(1, tiempos.length);
+  var porMinuto = Math.floor(60000 / Math.max(bloqueo, 1));
+  var reales = JSON.parse(CacheService.getScriptCache().get('tiempos') || '[]').filter(function (x) { return x[4] > 0 && x[0] < Date.now() - 1000; });
+  ui.alert('Velocidad del servidor',
+    'Catálogo (MB52 y objetivos): ' + tCat + ' ms la primera vez, ' + tCatCache + ' ms desde la memoria.' +
+    '\nLectura de registros: ' + tReg + ' ms.' +
+    '\n\nGuardar un marbete: ' + Math.round(prom) + ' ms en promedio (30 pruebas).' +
+    '\nTiempo en que el servidor queda bloqueado por envío: ' + Math.round(bloqueo) + ' ms.' +
+    '\nCapacidad estimada: unos ' + porMinuto + ' envíos por minuto entre todos los celulares (cada envío lleva hasta 15 marbetes).' +
+    '\n\nRegla práctica: con 40 celulares que guardan un marbete cada 30 segundos hacen falta unos 80 envíos por minuto.' +
+    (reales.length ? '\n\nÚltimos ' + reales.length + ' envíos reales: ' + Math.round(reales.reduce(function (s, x) { return s + x[1]; }, 0) / reales.length) + ' ms en promedio.' : ''),
+    ui.ButtonSet.OK);
 }

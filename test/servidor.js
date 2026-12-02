@@ -3,6 +3,8 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 const datos = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const { ctx, hojas } = require('./mock').crearEntorno(datos);
+// En el servidor de prueba nadie tiene que cambiar el PIN (salvo con FORZAR_PIN=1)
+if (!process.env.FORZAR_PIN) hojas['Config'].d.find(f => f[0] === 'PIN inicial')[1] = 'sin-pin-inicial';
 ctx.menuPrepararInventario();
 if (process.env.SIMULAR) ctx.menuSimular2025();
 if (process.env.DEMO) {

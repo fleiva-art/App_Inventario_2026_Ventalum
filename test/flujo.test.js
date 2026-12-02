@@ -15,7 +15,24 @@ assert(hojas['Registro de marbetes'] && hojas['Cierres'], 'crea pestañas nuevas
 for (let i = 0; i < 5; i++) assert.throws(() => ctx.apiLogin('524', '0000'), /incorrecto/);
 assert.throws(() => ctx.apiLogin('524', '1234'), /Demasiados intentos/);
 delete cache['int_524'];
-const L = l => ctx.apiLogin(l, '1234');
+// PIN: con el PIN inicial nada funciona hasta elegir uno nuevo
+const pins = {};
+const primero = ctx.apiLogin('9002', '1234');
+assert(primero.debeCambiarPin, 'con el PIN inicial pide cambiarlo');
+assert.throws(() => ctx.apiInicio(primero.token), /CAMBIAR_PIN/);
+assert.throws(() => ctx.apiCambiarPin(primero.token, '1234'), /distinto del inicial/);
+assert.throws(() => ctx.apiCambiarPin(primero.token, '4567'), /seguidos/);
+assert.throws(() => ctx.apiCambiarPin(primero.token, '9002'), /legajo/);
+assert.throws(() => ctx.apiCambiarPin(primero.token, '12'), /4 a 6/);
+ctx.apiCambiarPin(primero.token, '582913'); pins['9002'] = '582913';
+assert(ctx.apiInicio(primero.token).usuario, 'después de cambiarlo funciona');
+assert.throws(() => ctx.apiLogin('9002', '1234'), /incorrecto/);
+assert(!ctx.apiLogin('9002', '582913').debeCambiarPin);
+const L = l => {
+  const r = ctx.apiLogin(l, pins[l] || '1234');
+  if (r.debeCambiarPin) { pins[l] = '58' + ('0000' + l).slice(-4).replace(/(\d)\1+$/, '7$1'); if (ctx.problemaPin_(pins[l], l, '1234')) pins[l] = '583917'; ctx.apiCambiarPin(r.token, pins[l]); }
+  return r;
+};
 const op = L('523'), op2 = L('524'), lid = L('700'), jefe = L('9010'), ger = L('9002'), an = L('9001'), cal = L('800'), gprod = L('9003');
 assert.strictEqual(JSON.stringify(op.usuario.almacenes), '["ALG2"]', 'operario hereda almacenes del líder');
 assert.strictEqual(op.usuario.area, 'Logística', 'operario hereda área del líder');
@@ -166,7 +183,7 @@ const asignado = ctx.apiCatalogo(op.token, 'ALG2').articulos.find(a => a.c === '
 ctx.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Asignación de materiales').d =
   [['Almacén', 'Material', 'Descripción', 'Clase', 'Valor', 'Líder (legajo)'], ['ALG2', asignado.m, '', 'A', 0, '701']];
 ctx.invalidarCatalogo_();
-const opC = ctx.apiLogin('525', '1234'), lid2 = ctx.apiLogin('701', '1234');
+const opC = L('525'), lid2 = L('701');
 assert.strictEqual(opC.usuario.lider, '701');
 const verA = ctx.apiCatalogo(L('523').token, 'ALG2').articulos.map(a => a.k), verC = ctx.apiCatalogo(opC.token, 'ALG2').articulos.map(a => a.k);
 assert(!verA.includes(asignado.k), 'el equipo del líder 700 no ve el artículo asignado al 701');
@@ -180,6 +197,26 @@ assert(!rr[0].ok && /No tenés asignado/.test(rr[0].error), 'no puede cargar un 
 rr = ctx.apiRegistrar(opC.token, [{ numero: '525-1', almacen: 'ALG2', material: asignado.m, lote: asignado.l[0] || '', estado: 'Libre', cantidad: 1 }]);
 assert(rr[0].ok && rr[0].st.n >= 1 && rr[0].st.lc.includes(asignado.l[0] || ''), 'el celular recibe los lotes ya cargados en la ronda');
 console.log('Asignación por líder OK:', asignado.m, '→ líder 701');
+
+// Posible doble conteo: mismo lote, otra persona, pocos minutos
+const dupArt = ctx.apiCatalogo(L('523').token, 'ALG2').articulos.find(a => a.st.s === 'OK' && a.l.length >= 1 && a.k !== art.k && !a.st.yo);
+let d1 = ctx.apiRegistrar(L('523').token, [{ numero: '523-9501', almacen: 'ALG2', material: dupArt.m, lote: dupArt.l[0], estado: 'Libre', cantidad: 0 }]);
+assert(d1[0].ok && !d1[0].repetido, 'el primero se guarda');
+let d2 = ctx.apiRegistrar(L('524').token, [{ numero: '524-9501', almacen: 'ALG2', material: dupArt.m, lote: dupArt.l[0], estado: 'Libre', cantidad: 0 }]);
+assert(d2[0].ok && /Posible doble conteo con 523-9501/.test(d2[0].alerta) && d2[0].aviso, 'el segundo se marca como posible doble conteo');
+const urgD = ctx.apiUrgente(lid.token).duplicados;
+assert(urgD.some(x => x.numero === '524-9501'), 'el líder lo ve en Urgente');
+ctx.apiRevisarAlerta(lid.token, '524-9501');
+assert(!ctx.apiUrgente(lid.token).duplicados.some(x => x.numero === '524-9501'), 'revisado sale de la lista');
+// Reintento del mismo número no duplica
+const filasAntes = hojas['Registro de marbetes'].getLastRow();
+assert(ctx.apiRegistrar(L('523').token, [{ numero: '523-9501', almacen: 'ALG2', material: dupArt.m, lote: dupArt.l[0], estado: 'Libre', cantidad: 3 }])[0].repetido);
+assert.strictEqual(hojas['Registro de marbetes'].getLastRow(), filasAntes);
+// Legajo repetido en Usuarios
+hojas['Usuarios'].d.push(['523', 'Otro', 'OPERARIO', '', '', '1234', 'SI', '']);
+assert.throws(() => ctx.apiLogin('523', pins['523']), /repetido/);
+hojas['Usuarios'].d.pop();
+console.log('PIN, doble conteo y reintentos OK');
 
 // doPost
 const resp = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ fn: 'inicio', args: [op.token] }) } }));

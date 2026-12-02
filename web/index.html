@@ -169,6 +169,7 @@ function api(fn) {
   return llamar.apply(null, args).then(function (r) { $('cargando').classList.add('oculto'); return r; }, function (e) {
     $('cargando').classList.add('oculto');
     if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { salir(); aviso('La sesión venció. Ingresá de nuevo.', 'mal'); }
+    if (String(e.message).indexOf('CAMBIAR_PIN') >= 0) { pantallaPin(S.usuario); e = new Error('Primero elegí tu PIN.'); }
     throw e;
   });
 }
@@ -241,8 +242,24 @@ ACC.ingresar = function () {
     S.token = r.token; guardar('inv_token', r.token);
     var local = Number(leer('inv_seq_' + r.usuario.legajo) || 0);
     S.seq = Math.max(local, r.ultimoMarbete || 0); guardar('inv_seq_' + r.usuario.legajo, String(S.seq));
-    iniciar();
+    if (r.debeCambiarPin) pantallaPin(r.usuario); else iniciar();
   }).catch(error);
+};
+/** Primer ingreso: el usuario elige su PIN. */
+function pantallaPin(usuario) {
+  $('menu').classList.add('oculto');
+  $('vista').innerHTML =
+    '<div class="tarjeta" style="max-width:420px;margin:30px auto">' +
+    '<h2>Elegí tu PIN</h2><p class="sub">' + (usuario ? esc(usuario.nombre) + ', es' : 'Es') + ' tu primer ingreso. Elegí un PIN de 4 a 6 números que solo sepas vos. ' +
+    'No sirven el PIN inicial, números repetidos (1111), seguidos (1234) ni tu legajo.</p>' +
+    '<label for="pin1">PIN nuevo</label><input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6">' +
+    '<label for="pin2">Repetí el PIN</label><input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6">' +
+    '<button class="grande" data-act="guardarPin" style="margin-top:16px">Guardar PIN</button></div>';
+}
+ACC.guardarPin = function () {
+  var a = $('pin1').value.trim(), b = $('pin2').value.trim();
+  if (a !== b) { aviso('Los dos PIN no coinciden.', 'mal'); return; }
+  api('cambiarPin', S.token, a).then(function () { aviso('PIN guardado. La próxima vez ingresá con el nuevo.', 'ok', 6000); iniciar(); }).catch(error);
 };
 ACC.salir = function () { salir(); };
 function salir() {
@@ -272,7 +289,7 @@ function iniciar() {
     ir(inicio);
     cargarIndice(r.versionIndice);
     mostrarCola(); enviarCola();
-  }).catch(function (e) { S.token = null; borrar('inv_token'); pantallaLogin(); error(e); });
+  }).catch(function (e) { if (String(e.message).indexOf('elegí tu PIN') >= 0) return; S.token = null; borrar('inv_token'); pantallaLogin(); error(e); });
 }
 ACC.ir = function (v) { ir(v); };
 function ir(v) {
@@ -304,6 +321,7 @@ function articuloDe(clave) { return S.cat && clave ? S.cat.articulos.filter(func
 function reintentar(espera, e) {
   S.enviando = false;
   if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(); return; }
+  if (e && String(e.message).indexOf('CAMBIAR_PIN') >= 0) { S.enviando = false; pantallaPin(S.usuario); return; }
   var msg = e ? (e.servidor ? 'El servidor respondió: ' + e.message : 'Sin conexión con el servidor') : '';
   if (msg && msg !== S.errorCola && e.servidor) aviso('<b>No se pudieron enviar los marbetes.</b> ' + esc(e.message) + '. Se reintenta solo; si sigue, avisale al analista.', 'mal', 12000);
   S.errorCola = msg;
@@ -346,6 +364,7 @@ function enviarCola(espera) {
       var art = articuloDe(r.clave);
       if (!r.ok) { aviso('<b>Marbete ' + esc(r.numero) + ' no se guardó:</b> ' + esc(r.error), 'mal', 12000); return; }
       if (art && r.st) art.st = r.st;
+      if (r.aviso) aviso('<b>Posible doble conteo (' + esc(r.numero) + ')</b>: ' + esc(r.aviso), 'aviso', 12000);
       if (r.estado === 'RECONTAR') aviso('<b>Recontar ' + esc(art ? art.m : '') + '</b>: ' + esc(r.mensaje), 'mal', 10000);
       else if (r.estado === 'JUSTIFICAR') aviso('Marbete ' + esc(r.numero) + ': ' + esc(r.mensaje), 'aviso', 7000);
     });
@@ -509,7 +528,8 @@ function leidoQR(texto) {
     if (!confirm(q.material + ' no tiene stock SAP en ' + S.almacen + '. ¿Lo encontraste acá y querés registrarlo?')) return pantallaLista();
     a = articuloFuera(q.material);
   }
-  pantallaCarga(a, { partes: q.partes });
+  var cantEtiqueta = parseFloat(String(q.partes[0] || '').replace(',', '.'));
+  pantallaCarga(a, { partes: q.partes, cantidadEtiqueta: isNaN(cantEtiqueta) ? 0 : cantEtiqueta });
 }
 
 /** Lotes posibles: los del almacén, los del material en otros almacenes y "sin lote" como última opción. */
@@ -524,7 +544,7 @@ function opcionesLote(a) {
   return { propios: a.l, otros: otros };
 }
 function pantallaCarga(a, previo) {
-  S.vistaLista = false; S.art = a;
+  S.vistaLista = false; S.art = a; S.cantEtiqueta = previo.cantidadEtiqueta || 0;
   var ops = opcionesLote(a);
   var loteQR = '';
   if (ops && (previo.partes || previo.lote)) {
@@ -573,9 +593,32 @@ ACC.guardar = function () {
       lote = '';
     }
   }
+  if (!controlCantidad(a, lote, Number(cant))) return;
   var numero = registrarLocal(a, lote, cant, $('obs').value.trim(), 'APP');
+  recordarReciente(a, lote, Number(cant), numero);
   pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant });
 };
+var UMB_ENTERAS = ['UN', 'TI', 'PZA', 'PZ', 'PAR', 'JGO', 'ST', 'CJ', 'UNI', 'BOL', 'ROL'];
+/** Revisa la cantidad antes de guardar para evitar errores de tipeo. Devuelve false si el operario no confirma. */
+function controlCantidad(a, lote, cant) {
+  var umb = String(a.u || '').toUpperCase();
+  if (UMB_ENTERAS.indexOf(umb) >= 0 && Math.round(cant) !== cant) {
+    aviso('La unidad ' + esc(a.u) + ' se cuenta en números enteros. Revisá la cantidad (' + n(cant) + ').', 'mal', 8000);
+    return false;
+  }
+  var txt = n(cant) + ' ' + a.u + (lote ? ' del lote ' + lote : '');
+  if (cant === 0 && !confirm('Cantidad 0: ¿no hay material de ' + (lote ? 'este lote' : 'este artículo') + ' en esta posición?')) return false;
+  if (cant >= 10000 && !confirm('Vas a guardar ' + txt + '. Es una cantidad muy alta. ¿Es correcta?')) return false;
+  if (S.cantEtiqueta && cant > S.cantEtiqueta * 5 && !confirm('La etiqueta escaneada dice ' + n(S.cantEtiqueta) + ' y vas a guardar ' + txt + '. ¿Es correcto?')) return false;
+  if (a.c === 'A' && cant > 0 && cant < 10000 && !confirm('Artículo clase A: confirmá ' + txt + '.')) return false;
+  var rec = (S.recientes || []).filter(function (r) { return r.k === a.k && r.lote === lote && Date.now() - r.t < 15 * 60000; })[0];
+  if (rec && !confirm('Ya cargaste este lote hace ' + Math.max(1, Math.round((Date.now() - rec.t) / 60000)) + ' min (marbete ' + rec.numero + ', ' + n(rec.cant) + ' ' + a.u + '). ¿Es otra posición?')) return false;
+  return true;
+}
+function recordarReciente(a, lote, cant, numero) {
+  S.recientes = (S.recientes || []).filter(function (r) { return Date.now() - r.t < 15 * 60000; });
+  S.recientes.push({ k: a.k, lote: lote, cant: cant, numero: numero, t: Date.now() });
+}
 /** Agrega el marbete a la cola y actualiza el artículo en el celular. Devuelve el número de marbete. */
 function registrarLocal(a, lote, cant, obs, origen) {
   var numero = S.usuario.legajo + '-' + (++S.seq);
@@ -645,6 +688,16 @@ function pantallaUrgente() {
   api('urgente', S.token).then(function (r) {
     S.urg = r;
     var h = '<h2>Urgente</h2>';
+    if (r.duplicados && r.duplicados.length) {
+      h += '<h3>Posibles dobles conteos (' + r.duplicados.length + ')</h3><p class="sub">El mismo lote cargado dos veces en pocos minutos. Si es otra posición, confirmalo; si se contó dos veces, anulá el marbete.</p>' +
+        r.duplicados.map(function (d) {
+          return '<div class="item JUSTIFICAR"><div class="t">' + esc(d.almacen) + ' · ' + esc(d.material) + ' · ' + esc(d.descripcion) + '</div>' +
+            '<div class="s">Marbete <b>' + esc(d.numero) + '</b> · lote ' + esc(d.lote || 'sin lote') + ' · ' + n(d.cantidad) + ' · ' + esc(d.nombre) + '</div>' +
+            '<div class="s">' + esc(d.alerta) + '</div>' +
+            '<div class="fila" style="margin-top:8px"><button class="chico sec" data-act="otraPosicionOk" data-arg="' + esc(d.numero) + '">Es otra posición</button>' +
+            '<button class="chico peligro" data-act="anular" data-arg="' + esc(d.numero) + '">Anular este marbete</button></div></div>';
+        }).join('');
+    }
     h += '<h3>Para justificar (' + r.justificar.length + ')</h3>';
     h += r.justificar.length ? r.justificar.map(function (x, i) {
       return '<div class="item JUSTIFICAR" data-act="justificar" data-arg="' + i + '"><div class="t">' + x.almacen + ' · ' + esc(x.material) + ' · ' + esc(x.descripcion) + '</div>' +
@@ -676,6 +729,9 @@ function pantallaUrgente() {
     $('vista').innerHTML = h;
   }).catch(error);
 }
+ACC.otraPosicionOk = function (numero) {
+  api('revisarAlerta', S.token, numero).then(function () { aviso('Marcado como otra posición.', 'ok'); pantallaUrgente(); }).catch(error);
+};
 ACC.contarArt = function (clave) {
   var alm = clave.split('|')[0];
   api('catalogo', S.token, alm).then(function (cat) {

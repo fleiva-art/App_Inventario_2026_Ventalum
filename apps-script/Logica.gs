@@ -210,6 +210,32 @@ function tipoDeLote_(lote, lotesAlmacen, lotesMaterial) {
   return 'INVALIDO';
 }
 
+/**
+ * Posible doble conteo: otro marbete del mismo artículo, ronda y lote cargado hace menos de N minutos,
+ * por otra persona o con la misma cantidad. Devuelve el marbete anterior o null.
+ */
+function posibleDuplicado_(previos, nuevo, minutos) {
+  var limite = (minutos || 15) * 60000;
+  var candidatos = (previos || []).filter(function (c) {
+    return c.numero !== nuevo.numero && c.ronda === nuevo.ronda && (c.lote || '') === (nuevo.lote || '') &&
+      Math.abs((nuevo.fecha || 0) - (c.fecha || 0)) <= limite &&
+      (c.legajo !== nuevo.legajo || num_(c.cantidad) === num_(nuevo.cantidad));
+  });
+  return candidatos.length ? candidatos[candidatos.length - 1] : null;
+}
+
+/** Un PIN tiene que tener 4 a 6 números y no ser fácil de adivinar. Devuelve el motivo si no sirve, o ''. */
+function problemaPin_(pin, legajo, pinInicial) {
+  pin = String(pin || '').trim();
+  if (!/^\d{4,6}$/.test(pin)) return 'El PIN tiene que tener de 4 a 6 números.';
+  if (pin === String(pinInicial)) return 'Elegí un PIN distinto del inicial.';
+  if (/^(\d)\1+$/.test(pin)) return 'No uses el mismo número repetido.';
+  var asc = '0123456789012345', desc = '9876543210987654';
+  if (asc.indexOf(pin) >= 0 || desc.indexOf(pin) >= 0) return 'No uses números seguidos (1234, 4321).';
+  if (pin === String(legajo)) return 'No uses tu legajo como PIN.';
+  return '';
+}
+
 /** Cantidad física por lote (última ronda) para la carga en SAP. */
 function repartirPorLote_(lotesSap, conteosRonda) {
   var porLote = {};
@@ -226,6 +252,6 @@ if (typeof module !== 'undefined') {
     agruparStock_: agruparStock_, clasificarABC_: clasificarABC_, evaluarDiferencia_: evaluarDiferencia_,
     derivarResultado_: derivarResultado_, interpretarQR_: interpretarQR_, toleranciaPara_: toleranciaPara_,
     repartirPorLote_: repartirPorLote_, claveResultado_: claveResultado_, num_: num_, normalizarMaterial_: normalizarMaterial_,
-    tipoDeLote_: tipoDeLote_, areaDeGrupo_: areaDeGrupo_, normalizarArea_: normalizarArea_, rondaParaContar_: rondaParaContar_
+    tipoDeLote_: tipoDeLote_, areaDeGrupo_: areaDeGrupo_, posibleDuplicado_: posibleDuplicado_, problemaPin_: problemaPin_, normalizarArea_: normalizarArea_, rondaParaContar_: rondaParaContar_
   };
 }
