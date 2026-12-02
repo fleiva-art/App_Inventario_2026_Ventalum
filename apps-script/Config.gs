@@ -113,7 +113,7 @@ function leerUsuarios_() {
     reporta: ['REPORTA'], pin: ['PIN'], activo: ['ACTIVO']
   }).filter(function (u) { return String(u.legajo).trim(); }).map(function (u) {
     return {
-      legajo: String(u.legajo).trim(), nombre: String(u.nombre || ''), rol: normalizarTexto_(u.rol) || 'OPERARIO',
+      legajo: String(u.legajo).trim(), nombre: String(u.nombre || ''), rol: rolInterno_(u.rol),
       areaTexto: String(u.area || ''), area: normalizarArea_(u.area), almacenes: normalizarTexto_(u.almacenes),
       reporta: String(u.reporta || '').trim(), pin: String(u.pin).trim(), activo: normalizarTexto_(u.activo) !== 'NO'
     };
@@ -280,4 +280,12 @@ function mb52DesdeMatriz_(lineas) {
       return x;
     });
   });
+}
+
+/** Nombres de rol que se pueden usar en la pestaña Usuarios. "Personal de planta" es el operario. */
+var ROL_TEXTO = { OPERARIO: 'Personal de planta', LIDER: 'Líder', JEFE: 'Jefe', GERENTE: 'Gerente', ANALISTA: 'Analista' };
+function rolInterno_(v) {
+  var r = normalizarTexto_(v).replace(/Í/g, 'I');
+  if (!r || r.indexOf('PERSONAL') === 0 || r === 'OPERARIO') return 'OPERARIO';
+  return r;
 }

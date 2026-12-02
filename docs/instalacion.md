@@ -48,7 +48,7 @@ El día del inventario, con la MB52 del congelamiento: importar y después **2. 
 
 | Columna | Uso |
 |---|---|
-| Rol | OPERARIO, LIDER, JEFE, GERENTE o ANALISTA |
+| Rol | PERSONAL DE PLANTA, LIDER, JEFE, GERENTE o ANALISTA (también se acepta OPERARIO) |
 | Área | Logística, Producción o Calidad (el analista puede quedar vacío) |
 | Almacenes asignados | Para líderes, separados por coma. El operario puede dejarlo vacío y hereda los de su líder |
 | Reporta a (legajo) | Legajo del líder o jefe |

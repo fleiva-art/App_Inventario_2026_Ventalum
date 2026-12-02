@@ -78,7 +78,7 @@ function apiLogin(legajo, pin) {
   var jefe = u.reporta ? usuarios.filter(function (x) { return x.legajo === u.reporta; })[0] : null;
   var almacenes = u.almacenes && u.almacenes !== 'TODOS' ? u.almacenes : (jefe && jefe.almacenes && jefe.almacenes !== 'TODOS' ? jefe.almacenes : '');
   var sesion = {
-    legajo: u.legajo, nombre: u.nombre, rol: u.rol, area: u.area || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
+    legajo: u.legajo, nombre: u.nombre, rol: u.rol, rolTexto: ROL_TEXTO[u.rol] || u.rol, area: u.area || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
     lider: u.rol === 'LIDER' ? u.legajo : (u.rol === 'OPERARIO' && jefe && jefe.rol === 'LIDER' ? jefe.legajo : ''),
     almacenes: (u.rol === 'JEFE' || u.rol === 'GERENTE' || u.rol === 'ANALISTA') ? [] :
       almacenes.split(/[,;\s]+/).map(function (a) { return a.trim(); }).filter(function (a) { return a; }),

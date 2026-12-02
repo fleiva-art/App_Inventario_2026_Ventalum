@@ -275,7 +275,7 @@ function iniciar() {
     var local = Number(leer('inv_seq_' + S.usuario.legajo) || 0); S.seq = Math.max(S.seq, local);
     $('btnSalir').classList.remove('oculto');
     $('titulo').textContent = r.usuario.nombre;
-    $('subtitulo').textContent = r.usuario.rol + (r.usuario.area ? ' · ' + r.usuario.area : '');
+    $('subtitulo').textContent = (r.usuario.rolTexto || r.usuario.rol) + (r.usuario.area ? ' · ' + r.usuario.area : '');
     var p = r.usuario.permisos, b = [];
     if (p.indexOf('urgente') >= 0) b.push(['urgente', 'Urgente']);
     if (p.indexOf('avance') >= 0) b.push(['avance', 'Avance']);
@@ -1025,7 +1025,7 @@ function pantallaImprimir() {
   S.vistaLista = false;
   var opts = S.almacenes.map(function (a) { return '<option value="' + a.codigo + '"' + (a.codigo === S.almacen ? ' selected' : '') + '>' + a.codigo + (a.descripcion ? ' · ' + esc(a.descripcion) : '') + '</option>'; }).join('');
   $('vista').innerHTML = '<h2>Imprimir</h2><p class="sub">Hoja A4, 8 por hoja con línea de corte. En el diálogo de impresión elegí A4 y escala 100%.</p>' +
-    '<div class="tarjeta"><h3 style="margin-top:0">Formularios para contar</h3><p class="sub">Código, descripción, UMB y lote. La cantidad la completa el operario. El QR lo lee la app.</p>' +
+    '<div class="tarjeta"><h3 style="margin-top:0">Formularios para contar</h3><p class="sub">Código, descripción, UMB y lote. La cantidad la completa el personal de planta. El QR lo lee la app.</p>' +
     '<label for="fAlmI">Almacén</label><select id="fAlmI">' + opts + '</select>' +
     '<label>Clases</label><div class="fila"><label class="fila" style="margin:0"><input type="checkbox" id="cA" checked style="width:auto"> A</label><label class="fila" style="margin:0"><input type="checkbox" id="cB" checked style="width:auto"> B</label><label class="fila" style="margin:0"><input type="checkbox" id="cC" style="width:auto"> C</label></div>' +
     '<label for="copias">Copias por lote (para más posiciones)</label><select id="copias"><option>1</option><option>2</option><option>3</option></select>' +
