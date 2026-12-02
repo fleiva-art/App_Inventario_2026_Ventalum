@@ -132,6 +132,8 @@
    ========================================================================= */
 var S = { token: null, usuario: null, almacenes: [], motivos: [], almacen: null, cat: null, indice: null,
           cola: [], enviando: false, seq: 0, scanner: null, timer: null, filtro: 'pend', busqueda: '' };
+var STOCK_TEXTO = { Libre: 'Libre', Traslado: 'Trans./Trasl.', Calidad: 'Control de calidad', Bloqueado: 'Bloqueado', 'Devolución': 'Devolución' };
+function stockTexto(e) { return STOCK_TEXTO[e] || e; }
 var ESTADO_TEXTO = { PENDIENTE: 'Por contar', 'EN CONTEO': 'En conteo', OK: 'Contado', RECONTAR: 'Recontar', 'EN RECONTEO': 'Recontando',
   JUSTIFICAR: 'En revisión', JUSTIFICADO: 'Justificado', PREAPROBADO: 'Pre-aprobado', APROBADO: 'Aprobado', RECHAZADO: 'Rechazado', ENVIANDO: 'Enviando' };
 
@@ -409,7 +411,13 @@ function pantallaContar() {
 ACC.almacen = function (c) { abrirAlmacen(c); };
 function abrirAlmacen(codigo) {
   S.almacen = codigo;
-  api('catalogo', S.token, codigo).then(function (cat) { S.cat = cat; S.filtro = 'pend'; S.busqueda = ''; pantallaLista(); }).catch(error);
+  api('catalogo', S.token, codigo).then(function (cat) {
+    S.cat = cat; S.filtro = 'pend'; S.busqueda = '';
+    var estados = cat.estados && cat.estados.length ? cat.estados : ['Libre'];
+    // Por defecto, el primer estado con artículos para contar.
+    S.estado = estados.filter(function (e) { return cat.articulos.some(function (a) { return a.e === e; }); })[0] || estados[0];
+    pantallaLista();
+  }).catch(error);
 }
 function cls(e) { return String(e || '').replace(/ /g, '_'); }
 function estadoArt(a) {
@@ -423,6 +431,7 @@ function pantallaLista() {
   $('vista').innerHTML =
     '<div class="fila">' + (multiple ? '<button class="sec chico" data-act="ir" data-arg="contar">‹ Almacenes</button>' : '') +
     '<h2 class="crece" style="margin:0">' + S.almacen + '</h2></div>' +
+    '<div id="estados" class="fila envolver" style="margin:8px 0"></div>' +
     '<div id="resumen" class="sub" style="margin:6px 0"></div>' +
     '<div class="fila"><button class="grande crece" data-act="escanear">Escanear QR</button><button class="grande sec crece" data-act="manual">Cargar sin QR</button></div>' +
     '<input id="buscar" placeholder="Buscar artículo por código o descripción" value="' + esc(S.busqueda) + '" autocomplete="off">' +
@@ -432,6 +441,8 @@ function pantallaLista() {
   dibujarLista();
 }
 ACC.filtro = function (f) { S.filtro = f; dibujarLista(); };
+ACC.estadoStock = function (e) { S.estado = e; dibujarLista(); };
+function estadosDelAlmacen() { return S.cat && S.cat.estados && S.cat.estados.length ? S.cat.estados : ['Libre']; }
 ACC.manual = function () {
   var b = $('buscar');
   b.scrollIntoView({ block: 'start' }); b.focus();
@@ -439,7 +450,13 @@ ACC.manual = function () {
 };
 function dibujarLista() {
   if (!$('lista') || !S.cat) return;
-  var arts = S.cat.articulos;
+  var estados = estadosDelAlmacen();
+  if (estados.indexOf(S.estado) < 0) S.estado = estados[0];
+  $('estados').innerHTML = estados.length > 1 ? '<span class="sub" style="align-self:center">Stock:</span>' + estados.map(function (e) {
+    var n = S.cat.articulos.filter(function (a) { return a.e === e; }).length;
+    return '<button class="chico ' + (S.estado === e ? '' : 'sec') + '" data-act="estadoStock" data-arg="' + esc(e) + '">' + esc(stockTexto(e)) + ' (' + n + ')</button>';
+  }).join('') : '';
+  var arts = S.cat.articulos.filter(function (a) { return a.e === S.estado; });
   var grupos = { pend: ['PENDIENTE'], recontar: ['RECONTAR', 'EN RECONTEO'], conteo: ['EN CONTEO'], hechos: ['OK', 'REVISION', 'JUSTIFICAR', 'JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'] };
   var cuenta = function (g) { return arts.filter(function (a) { return grupos[g].indexOf(estadoArt(a)) >= 0; }).length; };
   $('resumen').innerHTML = '<b>' + cuenta('pend') + '</b> artículos por contar · <b>' + cuenta('recontar') + '</b> para recontar · ' + cuenta('conteo') + ' en conteo · ' + cuenta('hechos') + ' contados';
@@ -453,14 +470,16 @@ function dibujarLista() {
     return S.filtro === 'todos' || grupos[S.filtro].indexOf(estadoArt(a)) >= 0;
   });
   var html = l.slice(0, 200).map(tarjetaArticulo).join('');
-  if (!l.length) html = '<p class="sub">' + (q ? 'No hay artículos de ' + S.almacen + ' con ese texto.' : 'No hay artículos en esta lista.') + '</p>';
+  var donde = S.almacen + (S.estado !== 'Libre' ? ' (' + stockTexto(S.estado) + ')' : '');
+  if (!l.length) html = '<p class="sub">' + (q ? 'No hay artículos de ' + donde + ' con ese texto.' : (arts.length ? 'No hay artículos en esta lista.' :
+    'SAP no tiene stock en ' + donde + '. Si encontrás material en este estado, buscalo por código o escaneá el QR para registrarlo.')) + '</p>';
   if (l.length > 200) html += '<p class="sub">Se muestran 200 de ' + l.length + '. Usá el buscador o el QR.</p>';
   if (q.length >= 4 && S.indice) {
     var propios = {};
     arts.forEach(function (a) { propios[a.m] = true; });
     var otros = Object.keys(S.indice).filter(function (m) { return !propios[m] && (m.indexOf(qm) >= 0 || String(S.indice[m][0]).toUpperCase().indexOf(q) >= 0); }).slice(0, 8);
     if (otros.length) {
-      html += '<h3>Otros materiales del listado de stock</h3><p class="sub">No tienen stock SAP en ' + S.almacen + '. Registralos solo si los encontrás acá.</p>' +
+      html += '<h3>Otros materiales del listado de stock</h3><p class="sub">No tienen stock SAP en ' + esc(donde) + '. Registralos solo si los encontrás acá.</p>' +
         otros.map(function (m) {
           return '<div class="item" data-act="fuera" data-arg="' + esc(m) + '"><div class="t">' + esc(m) + ' · ' + esc(S.indice[m][0]) + '</div><div class="s">' + esc(S.indice[m][1]) + '</div></div>';
         }).join('');
@@ -474,7 +493,7 @@ function tarjetaArticulo(a) {
   var lotes = a.l.length ? a.l.slice(0, 3).map(function (x) { return '<span class="chip lote">' + esc(x) + '</span>'; }).join('') + (a.l.length > 3 ? '<span class="chip lote">+' + (a.l.length - 3) + '</span>' : '') : '';
   return '<div class="item ' + cls(est) + '" data-act="articulo" data-arg="' + esc(a.k) + '">' +
     '<div class="t">' + esc(a.m) + ' · ' + esc(a.d) + '</div>' +
-    '<div class="s">' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + a.e + '</b>' : '') + (a.st.n ? ' · ' + a.st.n + ' marbete' + (a.st.n > 1 ? 's' : '') : '') +
+    '<div class="s">' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + esc(stockTexto(a.e)) + '</b>' : '') + (a.st.n ? ' · ' + a.st.n + ' marbete' + (a.st.n > 1 ? 's' : '') : '') +
     (enCola ? ' · ' + enCola + ' por enviar' : '') + '</div>' +
     '<div><span class="chip ' + a.c + '">' + a.c + '</span><span class="chip st-' + cls(est) + '">' + (ESTADO_TEXTO[est] || 'En revisión') + '</span>' + lotes + '</div></div>';
 }
@@ -485,7 +504,7 @@ ACC.articulo = function (k) {
 ACC.fuera = function (m) { pantallaCarga(articuloFuera(m), {}); };
 function articuloFuera(m) {
   var info = S.indice[m];
-  var estado = S.usuario.area === 'Calidad' ? 'Calidad' : 'Libre';
+  var estado = S.estado || estadosDelAlmacen()[0];
   return { k: S.almacen + '|' + m + '|' + estado, m: m, d: info[0], u: info[1], e: estado, c: 'C', o: 99999, l: [], f: 1, st: { s: 'PENDIENTE', r: 1, n: 0 } };
 }
 
@@ -520,12 +539,14 @@ ACC.volverLista = function () { detenerLector(); pantallaLista(); };
 function leidoQR(texto) {
   var q = interpretarQR(texto);
   if (!q) { aviso('QR no reconocido: ' + esc(texto), 'mal'); return pantallaLista(); }
-  var calidad = S.usuario.area === 'Calidad';
   var arts = S.cat.articulos.filter(function (a) { return a.m === q.material; });
-  var a = arts.filter(function (x) { return calidad ? x.e !== 'Libre' : x.e === 'Libre'; })[0] || arts[0];
+  var a = arts.filter(function (x) { return x.e === S.estado; })[0];
+  // Si SAP lo tiene en otro estado de este almacén, se ofrece contarlo en ese estado.
+  if (!a && arts.length && confirm(q.material + ' está en SAP como "' + stockTexto(arts[0].e) + '" en ' + S.almacen + ', no como "' + stockTexto(S.estado) +
+    '". ¿Contarlo como ' + stockTexto(arts[0].e) + '?')) { a = arts[0]; S.estado = a.e; }
   if (!a) {
     if (!S.indice || !S.indice[q.material]) { aviso('El material <b>' + esc(q.material) + '</b> no está en el listado de stock. No se puede registrar.', 'mal', 9000); return pantallaLista(); }
-    if (!confirm(q.material + ' no tiene stock SAP en ' + S.almacen + '. ¿Lo encontraste acá y querés registrarlo?')) return pantallaLista();
+    if (!confirm(q.material + ' no tiene stock SAP en ' + S.almacen + ' (' + stockTexto(S.estado) + '). ¿Lo encontraste acá y querés registrarlo?')) return pantallaLista();
     a = articuloFuera(q.material);
   }
   var cantEtiqueta = parseFloat(String(q.partes[0] || '').replace(',', '.'));
@@ -570,7 +591,7 @@ function pantallaCarga(a, previo) {
     (cerrado ? '<div class="msg aviso">Este artículo ya está en revisión del líder. Si encontraste más, avisale.</div>' : '') +
     (a.f ? '<div class="msg aviso">Este material no tiene stock SAP en ' + esc(S.almacen) + '. Quedará marcado para revisar.</div>' : '') +
     '<div class="tarjeta"><div style="font-size:20px"><b>' + esc(a.m) + '</b></div><div>' + esc(a.d) + '</div>' +
-    '<div class="sub" style="margin-top:6px">' + esc(S.almacen) + ' · ' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + a.e + '</b>' : '') +
+    '<div class="sub" style="margin-top:6px">' + esc(S.almacen) + ' · ' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + esc(stockTexto(a.e)) + '</b>' : '') +
     ' · <span class="chip ' + a.c + '">' + a.c + '</span>' + (a.st.r > 1 ? ' · Ronda ' + a.st.r : '') + ' · ' + (a.st.n || 0) + ' marbete(s) cargado(s) en esta ronda</div></div>' +
     (ops ? selLote : '<p class="sub">Material sin lote.</p>') +
     '<label for="cant">Cantidad contada (' + esc(a.u) + ')</label>' +
@@ -868,7 +889,7 @@ ACC.verArt = function (clave) {
   api('articulo', S.token, clave).then(function (a) {
     var montos = tiene('montos');
     var h = '<h2 style="margin-top:0;padding-right:80px">' + esc(a.material) + ' · ' + esc(a.descripcion) + '</h2>' +
-      '<div class="sub">' + esc(a.almacen) + (a.estadoStock !== 'Libre' ? ' · ' + esc(a.estadoStock) : '') + ' · ' + esc(a.area) + ' · Clase ' + esc(a.clase) +
+      '<div class="sub">' + esc(a.almacen) + (a.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(a.estadoStock)) : '') + ' · ' + esc(a.area) + ' · Clase ' + esc(a.clase) +
       ' · <span class="chip st-' + cls(a.estado) + '">' + (ESTADO_TEXTO[a.estado] || a.estado) + '</span></div>' +
       '<table style="margin-top:10px"><tr><td>Cantidad SAP</td><td class="n">' + n(a.cantidadSap) + ' ' + esc(a.umb) + '</td></tr>' +
       '<tr><td>Cantidad contada (ronda ' + a.ronda + ')</td><td class="n">' + n(a.cantidadFisica) + ' ' + esc(a.umb) + '</td></tr>' +
@@ -958,7 +979,7 @@ function dibujarDetalle() {
     l.map(function (x) {
       return '<div class="tarjeta"><div class="fila"><div class="crece"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + '</div><span class="chip st-' + cls(x.estado) + '">' + (ESTADO_TEXTO[x.estado] || x.estado) + '</span></div>' +
         '<div class="sub" style="margin-top:4px">SAP ' + n(x.cantidadSap) + ' · Contado ' + n(x.cantidadFisica) + ' ' + esc(x.umb) + ' · Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + '</b>' +
-        (montos ? ' · ' + pesos(x.diferenciaValor) : '') + ' · Ronda ' + x.ronda + (x.estadoStock !== 'Libre' ? ' · ' + x.estadoStock : '') + '</div>' +
+        (montos ? ' · ' + pesos(x.diferenciaValor) : '') + ' · Ronda ' + x.ronda + (x.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(x.estadoStock)) : '') + '</div>' +
         (x.motivo ? '<div style="margin-top:6px"><b>' + esc(x.motivo) + '</b>: ' + esc(x.detalle) + (x.evidencia ? ' · <a href="' + esc(x.evidencia) + '" target="_blank" rel="noopener">ver foto</a>' : '') + '</div>' : '') +
         '<div class="sub" style="margin-top:6px">Marbetes: ' + x.marbetes.map(function (m) { return esc(m.numero) + ' R' + m.ronda + ' (' + (m.lote ? esc(m.lote) + ', ' : '') + n(m.cantidad) + ', ' + esc(m.nombre) + ')'; }).join(' · ') + '</div></div>';
     }).join('');
@@ -1001,7 +1022,7 @@ function listarAprob() {
     l.map(function (x) {
       return '<div class="tarjeta"><label class="fila" style="align-items:flex-start;margin:0;color:inherit;font-size:inherit"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" style="width:24px;height:24px;flex:none">' +
         '<div class="crece"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + ' <span class="chip st-' + cls(x.estado) + '">' + (ESTADO_TEXTO[x.estado] || x.estado) + '</span>' +
-        '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + x.estadoStock : '') + ' · SAP ' + n(x.cantidadSap) + ' · Contado ' + n(x.cantidadFisica) + ' ' + esc(x.umb) + '</div>' +
+        '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(x.estadoStock)) : '') + ' · SAP ' + n(x.cantidadSap) + ' · Contado ' + n(x.cantidadFisica) + ' ' + esc(x.umb) + '</div>' +
         '<div style="margin-top:4px">Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + ' · ' + pesos(x.diferenciaValor) + '</b></div>' +
         '<div style="margin-top:6px"><b>' + esc(x.motivo) + '</b>: ' + esc(x.detalle) + '</div>' +
         '<div class="sub">Justificó ' + esc(x.lider) + (x.evidencia ? ' · <a href="' + esc(x.evidencia) + '" target="_blank" rel="noopener">ver foto</a>' : '') + '</div>' +
