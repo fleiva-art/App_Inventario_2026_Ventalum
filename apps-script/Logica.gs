@@ -36,7 +36,7 @@ function partirClave_(clave) {
 
 /** Área que cuenta un grupo: Calidad cuenta el stock en Calidad y Bloqueado de cualquier almacén. */
 function areaDeGrupo_(almacen, estado, areaPorAlmacen) {
-  if (estado && estado !== 'Libre') return 'Calidad';
+  if (estado === 'Calidad' || estado === 'Bloqueado' || estado === 'Devolución') return 'Calidad';
   return (areaPorAlmacen && areaPorAlmacen[almacen]) || 'Producción';
 }
 
@@ -55,9 +55,13 @@ function normalizarArea_(v) {
  * Agrupa las filas de la MB52 por almacén + material + estado de stock.
  * filas: {material, descripcion, almacen, umb, lote, libre, valorLibre, calidad, valorCalidad, bloqueado, valorBloqueado}
  */
+/** Estados de stock de la MB52: [estado, columna de cantidad, columna de valor]. Traslado = "Trans./Trasl.". */
+var ESTADOS_MB52 = [['Libre', 'libre', 'valorLibre'], ['Traslado', 'traslado', 'valorTraslado'], ['Calidad', 'calidad', 'valorCalidad'],
+  ['Bloqueado', 'bloqueado', 'valorBloqueado'], ['Devolución', 'devolucion', 'valorDevolucion']];
+var CAMPO_ESTADO = { 'Libre': 'libre', 'Traslado': 'traslado', 'Calidad': 'calidad', 'Bloqueado': 'bloqueado', 'Devolución': 'devolucion' };
 function agruparStock_(filas) {
   var mapa = {};
-  var estados = [['Libre', 'libre', 'valorLibre'], ['Calidad', 'calidad', 'valorCalidad'], ['Bloqueado', 'bloqueado', 'valorBloqueado']];
+  var estados = ESTADOS_MB52;
   filas.forEach(function (f) {
     estados.forEach(function (e) {
       var cant = num_(f[e[1]]);

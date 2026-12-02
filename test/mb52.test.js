@@ -19,3 +19,6 @@ const cal = filas.filter(f => f[11] || f[15]);
 console.log('Filas con Calidad o Bloqueado:', cal.length);
 const valor = filas.reduce((s, f) => s + f[8] + f[12] + f[16], 0);
 console.log('Valor total (libre + calidad + bloqueado): $', Math.round(valor).toLocaleString('es-AR'));
+const enTraslado = filas.filter(f => f[9] || f[10]), enDev = filas.filter(f => f[17] || f[18]);
+console.log('Filas con Trans./Trasl.:', enTraslado.length, '· con Devoluciones:', enDev.length,
+  enTraslado.slice(0, 2).map(f => f[3] + ' ' + f[0] + ' ' + f[9]).join(', '), enDev.slice(0, 2).map(f => f[3] + ' ' + f[0] + ' ' + f[17]).join(', '));

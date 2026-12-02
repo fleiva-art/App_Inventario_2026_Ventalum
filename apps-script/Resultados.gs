@@ -16,7 +16,8 @@ function catalogo_() {
 function construirCatalogo_() {
   var almacenes = leerAlmacenes_();
   var areaPorAlmacen = {}, descAlmacen = {};
-  almacenes.forEach(function (a) { areaPorAlmacen[a.codigo] = a.area; descAlmacen[a.codigo] = a.descripcion; });
+  var incluidos = [];
+  almacenes.forEach(function (a) { areaPorAlmacen[a.codigo] = a.area; descAlmacen[a.codigo] = a.descripcion; if (a.incluir) incluidos.push(a.codigo); });
   // Asignación de materiales a líderes: almacén|material -> legajos de líder.
   var asig = {};
   if (ss_().getSheetByName(HOJAS.ASIGNACION)) {
@@ -45,12 +46,12 @@ function construirCatalogo_() {
   leerStockSap_().forEach(function (f) {
     var m = f.material;
     var x = materiales[m] = materiales[m] || { d: f.descripcion, u: f.umb, p: 0, l: [] };
-    var cant = f.libre + f.calidad + f.bloqueado;
-    var valor = f.valorLibre + f.valorCalidad + f.valorBloqueado;
+    var cant = 0, valor = 0;
+    ESTADOS_MB52.forEach(function (e) { cant += f[e[1]] || 0; valor += f[e[2]] || 0; });
     if (!x.p && cant) x.p = valor / cant;
     if (!x.l.some(function (y) { return y[0] === f.almacen && y[1] === f.lote; })) x.l.push([f.almacen, f.lote]);
   });
-  return { grupos: grupos, materiales: materiales, asig: asig, areaPorAlmacen: areaPorAlmacen, descAlmacen: descAlmacen, version: versionCatalogo_() };
+  return { grupos: grupos, materiales: materiales, asig: asig, areaPorAlmacen: areaPorAlmacen, descAlmacen: descAlmacen, incluidos: incluidos, version: versionCatalogo_() };
 }
 
 /** Grupo de un artículo; si no está en SAP para ese almacén, se arma con datos del material. */

@@ -87,7 +87,8 @@ function texto_(v) {
 function material_(v) { return normalizarMaterial_(v instanceof Date ? texto_(v) : v); }
 
 /** Lee una pestaña editada por personas usando los nombres de los encabezados. */
-function tablaPorEncabezado_(nombre, campos) {
+/** Lee una pestaña por nombre de columna. Los campos de `multiples` juntan todas las columnas que coinciden (separadas por coma). */
+function tablaPorEncabezado_(nombre, campos, multiples) {
   var h = hoja_(nombre);
   var n = h.getLastRow();
   if (n < 1) return [];
@@ -95,30 +96,70 @@ function tablaPorEncabezado_(nombre, campos) {
   var enc = valores[0].map(function (x) { return normalizarTexto_(x); });
   var idx = {};
   Object.keys(campos).forEach(function (k) {
-    idx[k] = -1;
+    idx[k] = [];
     for (var i = 0; i < enc.length; i++) {
-      if (campos[k].some(function (p) { return enc[i].indexOf(p) === 0; })) { idx[k] = i; break; }
+      if (campos[k].some(function (p) { return enc[i].indexOf(p) === 0; })) {
+        idx[k].push(i);
+        if (!multiples || multiples.indexOf(k) < 0) break;
+      }
     }
   });
   return valores.slice(1).map(function (f) {
     var o = {};
-    Object.keys(idx).forEach(function (k) { o[k] = idx[k] >= 0 ? f[idx[k]] : ''; });
+    Object.keys(idx).forEach(function (k) {
+      if (idx[k].length > 1) {
+        o[k] = idx[k].map(function (i) { return String(f[i] === undefined ? '' : f[i]).trim(); }).filter(function (x) { return x; }).join(',');
+      } else o[k] = idx[k].length ? f[idx[k][0]] : '';
+    });
     return o;
   });
 }
 
+/** Lista de almacenes de un texto ("PRD1, SPP1" o varias columnas). TODO/TODOS = todos (lista vacía con todos = true). */
+function listaAlmacenes_(texto) {
+  var lista = [];
+  var todos = false;
+  normalizarTexto_(texto).split(/[,;\s]+/).forEach(function (a) {
+    if (!a) return;
+    if (a === 'TODO' || a === 'TODOS') todos = true;
+    else if (lista.indexOf(a) < 0) lista.push(a);
+  });
+  return { todos: todos, lista: todos ? [] : lista };
+}
+
+/**
+ * Usuarios. Los almacenes pueden ir en una columna separados por coma o en varias columnas "Almacén".
+ * Si un legajo aparece en varias filas (por ejemplo, jefe de dos áreas), se unen sus almacenes:
+ * rol, área, PIN y "reporta a" salen de la primera fila que los tenga.
+ */
 function leerUsuarios_() {
-  return tablaPorEncabezado_(HOJAS.USUARIOS, {
+  var filas = tablaPorEncabezado_(HOJAS.USUARIOS, {
     legajo: ['LEGAJO'], nombre: ['NOMBRE'], rol: ['ROL'], area: ['ÁREA', 'AREA'], almacenes: ['ALMACEN', 'ALMACÉN'],
     reporta: ['REPORTA'], pin: ['PIN'], activo: ['ACTIVO']
-  }).filter(function (u) { return String(u.legajo).trim(); }).map(function (u) {
-    return {
-      legajo: String(u.legajo).trim(), nombre: String(u.nombre || ''), rol: rolInterno_(u.rol), rolOriginal: String(u.rol || ''),
-      areaTexto: String(u.area || ''), area: normalizarArea_(u.area), almacenes: normalizarTexto_(u.almacenes),
-      reporta: String(u.reporta || '').trim(), pin: String(u.pin).trim(), activo: normalizarTexto_(u.activo) !== 'NO'
-    };
+  }, ['almacenes']).filter(function (u) { return String(u.legajo).trim() && normalizarTexto_(u.activo) !== 'NO'; });
+  var porLegajo = {}, orden = [];
+  filas.forEach(function (f) {
+    var legajo = String(f.legajo).trim();
+    var u = porLegajo[legajo];
+    if (!u) {
+      u = porLegajo[legajo] = { legajo: legajo, nombre: '', rol: '', rolOriginal: '', areaTexto: '', area: '', almacenes: '',
+        reporta: '', pin: '', activo: true, filas: 0 };
+      orden.push(legajo);
+    }
+    u.filas++;
+    if (!u.nombre) u.nombre = String(f.nombre || '');
+    // Si una fila es analista, gerente o jefe y otra es personal, queda el rol más alto.
+    var rol = rolInterno_(f.rol);
+    if (!u.rol || (ROLES[rol] && NIVEL_ROL[rol] > NIVEL_ROL[u.rol])) { u.rol = rol; u.rolOriginal = String(f.rol || ''); }
+    if (!u.areaTexto && f.area) { u.areaTexto = String(f.area); u.area = normalizarArea_(f.area); }
+    var alm = normalizarTexto_(f.almacenes);
+    if (alm) u.almacenes = u.almacenes ? u.almacenes + ',' + alm : alm;
+    if (!u.reporta) u.reporta = String(f.reporta || '').trim();
+    if (!u.pin && String(f.pin).trim()) u.pin = String(f.pin).trim();
   });
+  return orden.map(function (k) { return porLegajo[k]; });
 }
+var NIVEL_ROL = { OPERARIO: 1, LIDER: 2, JEFE: 3, GERENTE: 4, ANALISTA: 5 };
 
 function leerAlmacenes_() {
   return tablaPorEncabezado_(HOJAS.ALMACENES, {
@@ -217,7 +258,9 @@ function columnasStock_(encabezado) {
   return {
     material: buscar(['MATERIAL'], []), centro: buscar(['CE.', 'CENTRO'], []), descripcion: buscar([], ['TEXTO BREVE']),
     almacen: buscar(['ALM.', 'ALMACÉN', 'ALMACEN'], []), umb: buscar(['UMB'], []), lote: buscar(['LOTE'], []),
-    libre: buscar([], ['LIBRE UTILIZ']), valorLibre: buscar([], ['VALOR LIBRE']), traslado: buscar([], ['TRANS']),
+    libre: buscar([], ['LIBRE UTILIZ']), valorLibre: buscar([], ['VALOR LIBRE']), traslado: buscar(['TRANS./TRASL.'], ['TRANS./TRASL', 'TRANS.', 'TRASL']),
+    valorTraslado: buscar([], ['VAL.TRANS', 'VALOR TRANS']), devolucion: buscar([], ['DEVOLUCION']),
+    valorDevolucion: buscar([], ['VAL.STOCK BL.DEV', 'VAL.STOCK BL. DEV', 'VALOR STOCK BL.DEV', 'VALOR STOCK BL. DEV']),
     calidad: buscar([], ['EN CONTROL CALIDAD', 'EN CTRLCAL']), valorCalidad: buscar([], ['VALOR EN INSP']),
     bloqueado: buscar(['BLOQUEADO'], []), valorBloqueado: buscar([], ['VALOR STOCK BLOQ'])
   };
@@ -243,7 +286,8 @@ function leerStockSap_() {
       material: material_(v(f, 'material')), descripcion: String(v(f, 'descripcion') || '').trim(), almacen: texto_(v(f, 'almacen')),
       umb: String(v(f, 'umb') || '').trim(), lote: texto_(v(f, 'lote')), libre: num_(v(f, 'libre')), valorLibre: num_(v(f, 'valorLibre')),
       calidad: num_(v(f, 'calidad')), valorCalidad: num_(v(f, 'valorCalidad')), bloqueado: num_(v(f, 'bloqueado')),
-      valorBloqueado: num_(v(f, 'valorBloqueado')), traslado: num_(v(f, 'traslado'))
+      valorBloqueado: num_(v(f, 'valorBloqueado')), traslado: num_(v(f, 'traslado')), valorTraslado: num_(v(f, 'valorTraslado')),
+      devolucion: num_(v(f, 'devolucion')), valorDevolucion: num_(v(f, 'valorDevolucion'))
     };
   });
 }
@@ -267,8 +311,8 @@ function mb52DesdeMatriz_(lineas) {
   var c = columnasStock_(lineas[fila]);
   var idx = function (nombre) { var e = lineas[fila].map(normalizarTexto_); return e.indexOf(nombre); };
   var cols = [c.material, c.centro, c.descripcion, c.almacen, c.umb, c.lote, c.libre, idx('MON.'), c.valorLibre, c.traslado,
-    idx('VAL.TRANS.C/COND.'), c.calidad, c.valorCalidad, idx('STOCK NO LIBRE'), idx('VALOR NO LIBRE'), c.bloqueado, c.valorBloqueado,
-    idx('DEVOLUCIONES'), idx('VAL.STOCK BL.DEV.')];
+    c.valorTraslado, c.calidad, c.valorCalidad, idx('STOCK NO LIBRE'), idx('VALOR NO LIBRE'), c.bloqueado, c.valorBloqueado,
+    c.devolucion, c.valorDevolucion];
   var numericas = [6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
   return lineas.slice(fila + 1).filter(function (l) {
     return c.material >= 0 && l[c.material] && String(l[c.material]).trim() && c.almacen >= 0 && String(l[c.almacen] || '').trim();

@@ -50,9 +50,18 @@ El día del inventario, con la MB52 del congelamiento: importar y después **2. 
 |---|---|
 | Rol | Personal de Producción, Personal de Logística, Personal de Calidad, Personal de Ingeniería, LIDER, JEFE, GERENTE o ANALISTA (también se acepta OPERARIO). Si el Área está vacía, la del personal sale del nombre del rol |
 | Área | Logística (o Supply Chain), Producción, Calidad o Ingeniería (el analista puede quedar vacío) |
-| Almacenes asignados | Para líderes, separados por coma. El operario puede dejarlo vacío y hereda los de su líder |
+| Almacenes asignados | Separados por coma, o en varias columnas que empiecen con "Almacén". TODO/TODOS = todos. Vale para todos los roles. El personal puede dejarlo vacío y hereda los de quien reporta |
 | Reporta a (legajo) | Legajo del líder o jefe |
+| (legajo repetido) | Si un legajo aparece en dos filas (jefe de dos áreas), se suman los almacenes de ambas |
 | PIN | 4 a 6 dígitos. Después de 5 intentos fallidos el legajo se bloquea 10 minutos |
+
+### Qué ve cada uno
+
+- **Producción, Logística, Ingeniería, etc.:** en sus almacenes, el stock **Libre** y **Trans./Trasl.** (se elige al entrar al almacén).
+- **Calidad:** en todos los almacenes, el stock en **Control de calidad, Bloqueado y Devolución**. En los almacenes que solo tiene
+  asignados Calidad (RET1, RET2, REC1, REC2, SCP1, SCP2, DEV1) ve todo, también Libre y Trans./Trasl.
+- **Analista:** todo.
+- Las diferencias en Trans./Trasl. y Devolución salen en *Ajuste SAP* como REVISAR (no van por MI10).
 
 ## 7. Pruebas locales
 

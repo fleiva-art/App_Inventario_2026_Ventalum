@@ -89,7 +89,7 @@ function resumenPreparacion_(res) {
   return 'Artículos objetivo: ' + res.objetivos.length +
     '\nPor área: ' + Object.keys(res.porArea).map(function (a) { return a + ' ' + res.porArea[a]; }).join(' · ') +
     '\nArtículos A y B: ' + ab.length + ' (unos ' + formularios + ' formularios, ' + Math.ceil(formularios / 8) + ' hojas A4)' +
-    (res.enTraslado ? '\n\nAtención: ' + res.enTraslado + ' filas de la MB52 tienen stock en traslado. Deberían quedar en 0 antes del congelamiento.' : '') +
+    (res.enTraslado ? '\n\n' + res.enTraslado + ' filas de la MB52 tienen stock en Trans./Trasl.: se cuentan aparte, eligiendo ese estado al entrar al almacén.' : '') +
     (res.almacenesNuevos.length ? '\n\nAlmacenes nuevos agregados (revisá su área): ' + res.almacenesNuevos.join(', ') : '');
 }
 
@@ -202,7 +202,10 @@ function menuGenerarAjuste() {
     var ronda = (reg.porClave[k] || []).filter(function (c) { return c.ronda === r.ronda; });
     repartirPorLote_(g.l, ronda).forEach(function (l) {
       var msg = l.tipoLote === 'OTRO_ALMACEN' ? 'Lote de otro almacén: hacer el traslado y volver a generar'
-        : l.tipoLote === 'SIN_LOTE' ? 'Contado sin lote: definir lote, trasladar y volver a generar' : '';
+        : l.tipoLote === 'SIN_LOTE' ? 'Contado sin lote: definir lote, trasladar y volver a generar'
+        // La MI10 ajusta libre, calidad y bloqueado. El stock en tránsito y el de devolución se regularizan con su movimiento.
+        : g.e === 'Traslado' ? 'Trans./Trasl.: regularizar con el movimiento de traslado (no va por MI10)'
+        : g.e === 'Devolución' ? 'Devolución: pasar a libre o bloqueado y volver a generar (no va por MI10)' : '';
       lineas.push({ almacen: g.a, estado: g.e, material: g.m, lote: l.lote, cantidad: l.cantidad, umb: g.u, prov: prov, msg: msg,
         tipo: msg ? 'REVISAR' : (l.cantidad > 0 ? 'CANTIDAD' : 'CERO') });
     });

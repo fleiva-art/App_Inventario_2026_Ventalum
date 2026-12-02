@@ -75,15 +75,17 @@ function apiLogin(legajo, pin) {
   }
   cache.remove('int_' + legajo);
   if (!ROLES[u.rol]) u.rol = 'OPERARIO';
-  // El operario hereda almacenes y área de su líder si no tiene propios.
+  // Almacenes: los propios (una o varias columnas); si no tiene, los de a quien reporta; si tampoco, todos.
   var jefe = u.reporta ? usuarios.filter(function (x) { return x.legajo === u.reporta; })[0] : null;
-  var almacenes = u.almacenes && u.almacenes !== 'TODOS' ? u.almacenes : (jefe && jefe.almacenes && jefe.almacenes !== 'TODOS' ? jefe.almacenes : '');
+  var alm = almacenesDe_(u, jefe);
+  var area = areaDe_(u, jefe);
   var sesion = {
     legajo: u.legajo, nombre: u.nombre, rol: u.rol, rolTexto: rolTexto_(u),
-    area: u.area || (personalDe_(u.rolOriginal) || [])[1] || (jefe ? jefe.area : ''), areaTexto: u.areaTexto,
+    area: area, areaTexto: u.areaTexto,
     lider: u.rol === 'LIDER' ? u.legajo : (u.rol === 'OPERARIO' && jefe && jefe.rol === 'LIDER' ? jefe.legajo : ''),
-    almacenes: (u.rol === 'JEFE' || u.rol === 'GERENTE' || u.rol === 'ANALISTA') ? [] :
-      almacenes.split(/[,;\s]+/).map(function (a) { return a.trim(); }).filter(function (a) { return a; }),
+    almacenes: alm.lista,
+    // Calidad ve todo el stock (también Libre y Trans./Trasl.) solo en los almacenes que nadie de otra área tiene asignados.
+    propios: area === 'Calidad' ? almacenesSoloDeCalidad_(usuarios, alm.lista) : [],
     permisos: ROLES[u.rol],
     debeCambiarPin: u.pin === leerConfig_().pinInicial
   };
@@ -120,10 +122,46 @@ function apiCambiarPin(token, nuevo) {
 }
 
 /** ¿El usuario ve este artículo? Analista: todo. Jefe y gerente: su área. Líder y operario: sus almacenes y su área. */
+function almacenesDe_(u, jefe) {
+  var propios = listaAlmacenes_(u.almacenes);
+  if (propios.todos || propios.lista.length) return propios;
+  if (jefe) return listaAlmacenes_(jefe.almacenes);
+  return { todos: true, lista: [] };
+}
+function areaDe_(u, jefe) {
+  return u.area || (personalDe_(u.rolOriginal) || [])[1] || (jefe ? jefe.area : '');
+}
+/** Almacenes de la lista que no figuran en la lista de ningún usuario de otra área (RET1, DEV1...). */
+function almacenesSoloDeCalidad_(usuarios, lista) {
+  var porLegajo = {};
+  usuarios.forEach(function (x) { porLegajo[x.legajo] = x; });
+  var deOtros = {};
+  usuarios.forEach(function (x) {
+    if (x.rol === 'ANALISTA') return;
+    if (areaDe_(x, porLegajo[x.reporta]) === 'Calidad') return;
+    listaAlmacenes_(x.almacenes).lista.forEach(function (a) { deOtros[a] = true; });
+  });
+  return lista.filter(function (a) { return !deOtros[a]; });
+}
+
+/** Estados de stock que cuenta Calidad en cualquier almacén. */
+var ESTADOS_CALIDAD = { 'Calidad': true, 'Bloqueado': true, 'Devolución': true };
+var ESTADOS_STOCK = ['Libre', 'Traslado', 'Calidad', 'Bloqueado', 'Devolución'];
+
+/**
+ * Quién ve cada artículo:
+ * - Analista y usuarios con TODOS (fuera de Calidad): todo.
+ * - Calidad: Calidad, Bloqueado y Devolución de todos los almacenes, y todos los estados en sus almacenes propios.
+ * - El resto: Libre y Trans./Trasl. de sus almacenes.
+ */
 function puede_(u, g) {
   if (u.rol === 'ANALISTA') return true;
-  if (u.almacenes && u.almacenes.length && u.almacenes.indexOf(g.a) < 0 && u.area !== 'Calidad') return false;
-  if (u.area && g.ar !== u.area) return false;
+  var lista = u.almacenes || [];
+  if (u.area === 'Calidad') {
+    if (!ESTADOS_CALIDAD[g.e] && (u.propios || []).indexOf(g.a) < 0) return false;
+  } else if (lista.length) {
+    if (lista.indexOf(g.a) < 0 || ESTADOS_CALIDAD[g.e]) return false;
+  }
   // Si el artículo está asignado a uno o más líderes, solo lo ven esos líderes y sus operarios.
   if (u.lider && g.as && g.as.length && g.as.indexOf(u.lider) < 0) return false;
   return true;
@@ -152,6 +190,12 @@ function apiInicio(token) {
     a.articulos++;
     if (r.estado !== 'PENDIENTE') a.contados++;
     if (r.estado === 'RECONTAR') a.recontar++;
+  });
+  // Almacenes asignados sin stock SAP visible: igual se muestran para poder registrar lo que se encuentre (Trans./Trasl., devoluciones...).
+  (x.u.almacenes || []).forEach(function (a) {
+    if (resumen[a] || (x.cat.incluidos || []).indexOf(a) < 0) return;
+    if (!ESTADOS_STOCK.some(function (e) { return puede_(x.u, { a: a, e: e }); })) return;
+    resumen[a] = { codigo: a, descripcion: x.cat.descAlmacen[a] || '', articulos: 0, contados: 0, recontar: 0 };
   });
   var motivos = datos_(HOJAS.MOTIVOS).filter(function (f) { return f[0]; }).map(function (f) { return { codigo: f[0], texto: f[1] }; });
   return { usuario: x.u, almacenes: Object.keys(resumen).sort().map(function (k) { return resumen[k]; }), motivos: motivos,
@@ -186,7 +230,9 @@ function apiCatalogo(token, almacen) {
     return { k: r.clave, m: g.m, d: g.d, u: g.u, e: g.e, c: g.c, o: g.o, l: g.l, f: g.fueraSap ? 1 : 0, st: estadoParaCelular_(x, r) };
   });
   lista.sort(function (a, b) { return a.o - b.o || (a.m < b.m ? -1 : 1); });
-  return { almacen: almacen, articulos: lista };
+  // Estados que este usuario puede contar en el almacén (para elegir al entrar).
+  var estados = ESTADOS_STOCK.filter(function (e) { return puede_(x.u, { a: almacen, e: e }); });
+  return { almacen: almacen, articulos: lista, estados: estados };
 }
 
 /* ---------- Registro de marbetes ---------- */
@@ -229,7 +275,7 @@ function apiRegistrar(token, items) {
       var info = x.cat.materiales[mat];
       if (!info) throw new Error('El material ' + mat + ' no está en el listado de stock.');
       var almacen = normalizarTexto_(it.almacen);
-      var estado = it.estado || (u.area === 'Calidad' ? 'Calidad' : 'Libre');
+      var estado = ESTADOS_STOCK.indexOf(it.estado) >= 0 ? it.estado : (u.area === 'Calidad' ? 'Calidad' : 'Libre');
       var clave = claveResultado_(almacen, mat, estado);
       var g = grupoDe_(x.cat, clave);
       if (!puede_(u, g)) throw new Error('No tenés asignado ' + almacen + (estado !== 'Libre' ? ' (' + estado + ')' : '') + ' o este artículo es de otro líder.');
@@ -562,7 +608,7 @@ function apiArticulo(token, clave) {
   var stockLotes = {};
   leerStockSap_().forEach(function (f) {
     if (f.almacen !== g.a || f.material !== g.m) return;
-    var cant = g.e === 'Calidad' ? f.calidad : g.e === 'Bloqueado' ? f.bloqueado : f.libre;
+    var cant = f[CAMPO_ESTADO[g.e] || 'libre'];
     if (cant) stockLotes[f.lote] = (stockLotes[f.lote] || 0) + cant;
   });
   var contadoLotes = {};

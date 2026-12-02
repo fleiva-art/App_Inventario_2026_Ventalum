@@ -38,12 +38,29 @@ assert.strictEqual(JSON.stringify(op.usuario.almacenes), '["ALG2"]', 'operario h
 assert.strictEqual(op.usuario.area, 'Logística', 'operario hereda área del líder');
 assert.strictEqual(ctx.apiInicio(op.token).almacenes.map(a => a.codigo).join(), 'ALG2');
 const almJefe = ctx.apiInicio(jefe.token).almacenes.map(a => a.codigo);
-assert(almJefe.every(a => alm.includes(a)) && almJefe.length >= 2, 'jefe ve los almacenes de logística: ' + almJefe);
+assert(almJefe.every(a => alm.concat('MANT').includes(a)) && almJefe.includes('MANT') && almJefe.includes('ALG1'), 'jefe: sus columnas de almacén y las de su otra fila: ' + almJefe);
+assert.strictEqual(jefe.usuario.rol, 'JEFE');
 const almCal = ctx.apiInicio(cal.token).almacenes.map(a => a.codigo);
-assert(almCal.length > 1, 'calidad ve varios almacenes');
-const catCal = ctx.apiCatalogo(cal.token, almCal[0]);
-assert(catCal.articulos.length && catCal.articulos.every(a => a.e !== 'Libre'), 'calidad solo ve stock en calidad o bloqueado');
-assert(ctx.apiInicio(gprod.token).almacenes.every(a => !alm.includes(a.codigo)), 'gerente de producción no ve logística');
+assert(almCal.length > 3 && almCal.includes('PRD1'), 'calidad ve todos los almacenes con stock de calidad: ' + almCal);
+assert.strictEqual(JSON.stringify(cal.usuario.propios), '["RET1","RET2","DEV1"]', 'SGEN es compartido con producción: ' + cal.usuario.propios);
+const catCal = ctx.apiCatalogo(cal.token, 'PRD1');
+assert(catCal.articulos.length && catCal.articulos.every(a => ['Calidad', 'Bloqueado', 'Devolución'].includes(a.e)), 'calidad en PRD1 solo ve calidad, bloqueado y devolución');
+assert.strictEqual(catCal.estados.join(), 'Calidad,Bloqueado,Devolución');
+const catRet = ctx.apiCatalogo(cal.token, 'RET1');
+assert.strictEqual(catRet.estados.join(), 'Libre,Traslado,Calidad,Bloqueado,Devolución', 'en RET1 calidad ve todo');
+assert(catRet.articulos.some(a => a.e === 'Libre') && catRet.articulos.some(a => a.e === 'Devolución'), 'RET1: libre y devoluciones');
+assert(!ctx.apiCatalogo(cal.token, 'SGEN').articulos.some(a => a.e === 'Libre'), 'SGEN libre es de producción');
+assert(ctx.apiInicio(gprod.token).almacenes.every(a => ['PRD1', 'PRD2', 'SGEN', 'VIDR'].includes(a.codigo)), 'gerente de producción ve sus almacenes');
+assert(!ctx.resultadosVisibles_({ u: gprod.usuario, cat: ctx.catalogo_(), reg: ctx.cargarRegistros_(), cfg: ctx.leerConfig_(), exc: ctx.leerExcepciones_() }, 'PRD1').some(r => r.grupo.e === 'Calidad'), 'producción no ve el stock en calidad');
+assert(ctx.apiInicio(ger.token).almacenes.length >= 20, 'gerente con "Todo" ve todos los almacenes');
+const catOp = ctx.apiCatalogo(op.token, 'ALG2');
+assert.strictEqual(catOp.estados.join(), 'Libre,Traslado', 'operario: libre y trans./trasl.');
+const artTras = catOp.articulos.find(a => a.e === 'Traslado');
+assert(artTras, 'hay artículos en trans./trasl.');
+let rt = ctx.apiRegistrar(op2.token, [{ numero: '524-800', almacen: 'ALG2', material: artTras.m, lote: artTras.l[0] || '', estado: 'Traslado', cantidad: 5 }]);
+assert(rt[0].ok && rt[0].clave === artTras.k, 'registra en trans./trasl.: ' + JSON.stringify(rt));
+rt = ctx.apiRegistrar(op2.token, [{ numero: '524-801', almacen: 'ALG2', material: artTras.m, lote: artTras.l[0] || '', estado: 'Calidad', cantidad: 5 }]);
+assert(!rt[0].ok, 'el operario no registra stock en calidad');
 assert.throws(() => ctx.apiCatalogo(op.token, 'PRD1').articulos.length || (() => { throw new Error('vacío'); })(), /vacío|permiso/);
 assert.throws(() => ctx.apiAvance(op.token), /permiso/);
 
@@ -110,7 +127,7 @@ assert.throws(() => ctx.apiCerrarAlmacen(op.token, 'ALG2'), /permiso/);
 const avAn = ctx.apiAvance(an.token), avJefe = ctx.apiAvance(jefe.token), avLid = ctx.apiAvance(lid.token);
 console.log('Avance analista', JSON.stringify(avAn.totales), JSON.stringify(avAn.estados));
 assert(avAn.montos && avAn.pareto.length && avAn.pareto[0].pctAcumulado > 0);
-assert(avJefe.montos && avJefe.almacenes.every(a => alm.includes(a.almacen)));
+assert(avJefe.montos && avJefe.almacenes.every(a => alm.concat('MANT').includes(a.almacen)));
 assert(!avLid.montos && avLid.pareto.every(p => !('valor' in p)) && avLid.almacenes.every(a => a.almacen === 'ALG2'));
 const det = ctx.apiDetalle(jefe.token, 'ALG2');
 assert(det.find(x => x.clave === art.k && x.motivo === 'M02'));
@@ -179,7 +196,7 @@ ctx.apiMarcarImpresos(lid.token, ['524-1']);
 assert(!ctx.apiMarbetes(lid.token, 'ALG2', true).find(m => m.numero === '524-1'));
 
 // Asignación de materiales a líderes
-const asignado = ctx.apiCatalogo(op.token, 'ALG2').articulos.find(a => a.c === 'A' && a.k !== art.k);
+const asignado = ctx.apiCatalogo(op.token, 'ALG2').articulos.find(a => a.e === 'Libre' && a.c === 'A' && a.k !== art.k);
 ctx.SpreadsheetApp.getActiveSpreadsheet().insertSheet('Asignación de materiales').d =
   [['Almacén', 'Material', 'Descripción', 'Clase', 'Valor', 'Líder (legajo)'], ['ALG2', asignado.m, '', 'A', 0, '701']];
 ctx.invalidarCatalogo_();
@@ -212,9 +229,10 @@ assert(!ctx.apiUrgente(lid.token).duplicados.some(x => x.numero === '524-9501'),
 const filasAntes = hojas['Registro de marbetes'].getLastRow();
 assert(ctx.apiRegistrar(L('523').token, [{ numero: '523-9501', almacen: 'ALG2', material: dupArt.m, lote: dupArt.l[0], estado: 'Libre', cantidad: 3 }])[0].repetido);
 assert.strictEqual(hojas['Registro de marbetes'].getLastRow(), filasAntes);
-// Legajo repetido en Usuarios
-hojas['Usuarios'].d.push(['523', 'Otro', 'OPERARIO', '', '', '1234', 'SI', '']);
-assert.throws(() => ctx.apiLogin('523', pins['523']), /repetido/);
+// Legajo repetido en Usuarios: se unen las filas (almacenes de todas, PIN y rol de la primera que los tenga)
+hojas['Usuarios'].d.push(['523', 'Otro', 'OPERARIO', '', 'PTE1', '', '', '', '', 'SI', '']);
+assert.strictEqual(JSON.stringify(ctx.apiLogin('523', pins['523']).usuario.almacenes), '["PTE1"]', 'filas del mismo legajo se unen');
+hojas['Usuarios'].d.pop();
 hojas['Usuarios'].d.pop();
 console.log('PIN, doble conteo y reintentos OK');
 
