@@ -13,8 +13,14 @@ function normalizarTexto_(v) {
 function num_(v) {
   if (typeof v === 'number') return v;
   if (v === null || v === undefined || v === '') return 0;
-  var t = String(v).trim();
-  var n = t.indexOf(',') >= 0 ? Number(t.replace(/\./g, '').replace(',', '.')) : Number(t);
+  var t = String(v).trim().replace(/\s/g, '');
+  // SAP con notación argentina: "24.000" = 24000, "1.234,5" = 1234,5 y el signo menos puede ir al final ("24.000-").
+  var neg = /-$/.test(t);
+  if (neg) t = '-' + t.slice(0, -1);
+  var n;
+  if (t.indexOf(',') >= 0) n = Number(t.replace(/\./g, '').replace(',', '.'));
+  else if (/^-?\d{1,3}(\.\d{3})+$/.test(t)) n = Number(t.replace(/\./g, ''));
+  else n = Number(t);
   return isNaN(n) ? 0 : n;
 }
 
