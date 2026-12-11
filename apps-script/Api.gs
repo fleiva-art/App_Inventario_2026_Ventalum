@@ -11,9 +11,10 @@
 var ROLES = {
   OPERARIO: ['contar'],
   LIDER: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'cerrar', 'anular'],
-  JEFE: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'cerrar', 'anular'],
-  GERENTE: ['avance', 'montos', 'detalle', 'aprobar'],
-  ANALISTA: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'cerrar', 'anular']
+  JEFE: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'estado', 'cerrar', 'anular'],
+  GERENTE: ['avance', 'montos', 'detalle', 'estado', 'aprobar'],
+  ANALISTA: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'estado', 'cerrar', 'anular',
+    'ajusteSap', 'reabrir']
 };
 
 /** Permisos vigentes de un rol según Config (se calculan siempre, no se guardan en la sesión). */
@@ -28,7 +29,8 @@ var API = {
   login: apiLogin, inicio: apiInicio, indice: apiIndice, catalogo: apiCatalogo, registrar: apiRegistrar,
   cerrarArticulo: apiCerrarArticulo, cerrarAlmacen: apiCerrarAlmacen, anular: apiAnular, urgente: apiUrgente,
   justificar: apiJustificar, subirFoto: apiSubirFoto, avance: apiAvance, detalle: apiDetalle, aprobaciones: apiAprobaciones,
-  aprobar: apiAprobar, articulo: apiArticulo, contadores: apiContadores, cambiarPin: apiCambiarPin, revisarAlerta: apiRevisarAlerta, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
+  aprobar: apiAprobar, articulo: apiArticulo, contadores: apiContadores, estado: apiEstado, paraSap: apiParaSap,
+  marcarAjustado: apiMarcarAjustado, reabrir: apiReabrir, cambiarPin: apiCambiarPin, revisarAlerta: apiRevisarAlerta, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
 };
 
 function doGet() {
@@ -568,7 +570,8 @@ function detalleMarbetes_(x, clave, ronda) {
 
 function apiUrgente(token) {
   var x = contexto_(token, 'urgente');
-  var out = { recontar: [], justificar: [], enConteo: [], pendientes: {}, duplicados: [] };
+  var out = { rechazados: [], recontar: [], justificar: [], enConteo: [], pendientes: {}, duplicados: [] };
+  var verRechazos = tienePermiso_(x.u, 'reabrir', x.cfg);
   Object.keys(x.reg.marbetes).forEach(function (n) {
     var m = x.reg.marbetes[n];
     if (!m.alerta || m.anulado || String(m.alerta).indexOf('Posible') !== 0) return;
@@ -580,7 +583,11 @@ function apiUrgente(token) {
     var g = r.grupo;
     var b = { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estado: g.e, clase: g.c, prioridad: g.o };
     if (r.estado === 'PENDIENTE') { out.pendientes[g.a] = (out.pendientes[g.a] || 0) + 1; return; }
-    if (r.estado === 'RECONTAR') { b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); out.recontar.push(b); return; }
+    if (r.estado === 'RECONTAR') {
+      b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); b.reabierto = !!r.reabierto; b.ronda = rondaParaContar_(r);
+      if (b.reabierto) b.conteos = conteosPorRonda_(x.reg, r.clave);
+      out.recontar.push(b); return;
+    }
     if (r.estado === 'EN CONTEO' || r.estado === 'EN RECONTEO') { b.ronda = r.ronda; b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); out.enConteo.push(b); return; }
     if (r.estado === 'JUSTIFICAR' || r.estado === 'RECHAZADO') {
       b.situacion = r.estado;
@@ -590,12 +597,20 @@ function apiUrgente(token) {
       if (r.estado === 'RECHAZADO') {
         var d = r.decisiones[r.decisiones.length - 1];
         b.rechazo = d.aprobador + ': ' + d.comentario;
+        b.diferenciaValor = r.evaluacion.diferenciaValor;
+        b.conteos = conteosPorRonda_(x.reg, r.clave);
+        b.justificacion = r.justificacion ? r.justificacion.motivo + ': ' + r.justificacion.detalle : '';
+        // El rechazo lo trabaja el analista: le aparece primero en Urgente. El líder no lo ve en su lista.
+        if (verRechazos) out.rechazados.push(b);
+        return;
       }
       out.justificar.push(b);
     }
   });
   var orden = function (a, b) { return a.almacen < b.almacen ? -1 : a.almacen > b.almacen ? 1 : a.prioridad - b.prioridad; };
-  out.recontar.sort(orden); out.justificar.sort(orden); out.enConteo.sort(orden);
+  out.recontar.sort(function (a, b) { return (b.reabierto ? 1 : 0) - (a.reabierto ? 1 : 0) || orden(a, b); });
+  out.justificar.sort(orden); out.enConteo.sort(orden);
+  out.rechazados.sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
   return out;
 }
 
@@ -611,9 +626,18 @@ function apiJustificar(token, datos) {
     if (!puede_(x.u, r.grupo)) throw new Error('No tenés asignado este artículo.');
     if (['JUSTIFICAR', 'RECHAZADO', 'JUSTIFICADO'].indexOf(r.estado) < 0) throw new Error('Este artículo no está para justificar (' + r.estado + ').');
     var evidencia = datos.foto && datos.foto.base64 ? guardarFoto_(x.cfg, datos.foto, r.grupo.a, r.grupo.m) : '';
+    if (!evidencia && datos.enlace) evidencia = String(datos.enlace).trim();
     var g = r.grupo;
+    var detalle = String(datos.detalle).trim();
+    // Mini informe del analista para un rechazado: se arma con los conteos por ronda y los movimientos posteriores.
+    if (datos.informe) {
+      detalle = 'INFORME DEL ANALISTA · SAP ' + g.q + ' ' + g.u + ' · ' + conteosPorRonda_(x.reg, datos.clave).map(function (c) {
+        return c.ronda + 'º conteo ' + c.cantidad + ' (' + c.nombres.join(', ') + ')';
+      }).join(' · ') + (datos.informe.movimientos !== '' && datos.informe.movimientos !== undefined ? ' · Movimientos SAP desde el conteo: ' + datos.informe.movimientos : '') +
+        ' · Conclusión: ' + detalle;
+    }
     hoja_(HOJAS.JUSTIFICACIONES).appendRow([nuevoId_('J'), ahora_(), g.a, "'" + g.m, r.evaluacion.diferencia, r.evaluacion.diferenciaValor,
-      datos.motivo, datos.detalle, evidencia, x.u.nombre + ' (' + x.u.legajo + ')', g.e]);
+      datos.motivo, detalle, evidencia, x.u.nombre + ' (' + x.u.legajo + ')', g.e]);
     (x.reg.justificaciones[datos.clave] = x.reg.justificaciones[datos.clave] || []).push({ fecha: Date.now() + 1, motivo: datos.motivo });
     actualizarResultados_([resultadoDe_(x.cat, x.reg, datos.clave, x.cfg, x.exc)]);
     return { ok: true };
@@ -641,6 +665,10 @@ function apiAvance(token) {
   var montos = x.u.permisos.indexOf('montos') >= 0;
   var almacenes = {}, totales = { articulos: 0, contados: 0, aTotal: 0, aContados: 0, valorSap: 0, valorContado: 0 };
   var estados = {}, diferencias = [], motivos = {};
+  var ajuste = montos ? estadoAjustePorClave_(leerParaSap_()) : {};
+  var GRUPOS = ['AJUSTADO', 'APROBADO', 'APROBACION', 'RECHAZADO', 'REVISAR', 'OK', 'PENDIENTE'];
+  var vacio = function () { var o = {}; GRUPOS.forEach(function (k) { o[k] = { n: 0, vs: 0, dv: 0 }; }); return o; };
+  var grupos = vacio(), items = [], porAlmGrupo = {};
   var motivoTexto = {};
   datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
   resultadosVisibles_(x).forEach(function (r) {
@@ -648,6 +676,12 @@ function apiAvance(token) {
     var a = almacenes[g.a] = almacenes[g.a] || { almacen: g.a, descripcion: x.cat.descAlmacen[g.a] || '', articulos: 0, contados: 0,
       estados: {}, valorSap: 0, valorContado: 0, difNeta: 0, difAbs: 0, aTotal: 0, aContados: 0 };
     a.articulos++; totales.articulos++;
+    if (montos) {
+      var ga = grupoAvance_(r, ajuste), dv = r.evaluacion && ga !== 'PENDIENTE' && ga !== 'OK' ? r.evaluacion.diferenciaValor : 0;
+      var pa = porAlmGrupo[g.a] = porAlmGrupo[g.a] || vacio();
+      [grupos[ga], pa[ga]].forEach(function (o) { o.n++; o.vs += g.v; o.dv += dv; });
+      if (ga !== 'PENDIENTE' && ga !== 'OK') items.push({ k: r.clave, a: g.a, m: g.m, d: g.d, u: g.u, g: ga, df: r.evaluacion ? r.evaluacion.diferencia : 0, dv: Math.round(dv) });
+    }
     a.estados[r.estado] = (a.estados[r.estado] || 0) + 1;
     estados[r.estado] = (estados[r.estado] || 0) + 1;
     a.valorSap += g.v; totales.valorSap += g.v;
@@ -686,7 +720,9 @@ function apiAvance(token) {
     return a;
   });
   if (!montos) { delete totales.valorSap; delete totales.valorContado; }
+  if (montos) lista.forEach(function (a) { a.grupos = porAlmGrupo[a.almacen] || vacio(); });
   return {
+    grupos: montos ? grupos : null, items: montos ? items.sort(function (p, q) { return Math.abs(q.dv) - Math.abs(p.dv); }) : null,
     actualizado: Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm'), montos: montos, totales: totales, estados: estados,
     almacenes: lista, pareto: pareto, diferenciaAbs: montos ? totalAbs : null,
     diferenciaNeta: montos ? diferencias.reduce(function (s, d) { return s + d.valor; }, 0) : null,
@@ -715,6 +751,36 @@ function apiDetalle(token, almacen) {
       ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, diferencia: e ? e.diferencia : 0, diferenciaValor: e ? e.diferenciaValor : 0,
       motivo: j ? j.motivo : '', detalle: j ? j.detalle : '', evidencia: j ? j.evidencia : '', marbetes: detalleMarbetes_(x, r.clave) };
   }).sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
+}
+
+/**
+ * Tabla de estado (analista, jefe y gerente): cada artículo contado con SAP, 1º, 2º y 3º conteo, quién contó,
+ * estado y diferencia en cantidad y en pesos.
+ */
+function apiEstado(token) {
+  var x = contexto_(token, 'estado');
+  var ajuste = estadoAjustePorClave_(leerParaSap_());
+  var filas = resultadosVisibles_(x).filter(function (r) { return r.estado !== 'PENDIENTE'; }).map(function (r) {
+    var g = r.grupo, e = r.evaluacion, c = conteosPorRonda_(x.reg, r.clave);
+    var ronda = function (n) { return c.filter(function (y) { return y.ronda === n; })[0]; };
+    var r1 = ronda(1), r2 = ronda(2), r3 = c.filter(function (y) { return y.ronda >= 3; }).pop();
+    return { k: r.clave, a: g.a, m: g.m, d: g.d, u: g.u, e: g.e, c: g.c, s: r.estado, q: g.q,
+      c1: r1 ? r1.cantidad : null, c2: r2 ? r2.cantidad : null, c3: r3 ? r3.cantidad : null,
+      n1: r1 ? r1.nombres.join(', ') : '', n2: r2 ? r2.nombres.join(', ') : '', n3: r3 ? r3.nombres.join(', ') : '',
+      f: r.cantidadFisica, df: e ? e.diferencia : 0, dv: e ? Math.round(e.diferenciaValor) : 0, aj: ajuste[r.clave] ? ajuste[r.clave].estado : '' };
+  });
+  filas.sort(function (a, b) { return Math.abs(b.dv) - Math.abs(a.dv); });
+  return { actualizado: Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm'), filas: filas };
+}
+
+/** Grupo de avance en pesos: dónde está cada artículo en el camino hasta el ajuste. */
+function grupoAvance_(r, ajuste) {
+  if (r.estado === 'PENDIENTE') return 'PENDIENTE';
+  if (r.estado === 'OK') return 'OK';
+  if (r.estado === 'APROBADO') return ajuste[r.clave] && ajuste[r.clave].estado === 'AJUSTADO' ? 'AJUSTADO' : 'APROBADO';
+  if (r.estado === 'JUSTIFICADO' || r.estado === 'PREAPROBADO') return 'APROBACION';
+  if (r.estado === 'RECHAZADO') return 'RECHAZADO';
+  return 'REVISAR';
 }
 
 /** Todo lo que explica la diferencia de un artículo: conteos, justificación del líder y decisiones. */
@@ -758,17 +824,34 @@ function apiAprobaciones(token) {
   var u = x.u;
   var motivoTexto = {};
   datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
-  var lista = resultadosVisibles_(x).filter(function (r) {
+  var ajuste = estadoAjustePorClave_(leerParaSap_());
+  var resumen = {}, todos = resultadosVisibles_(x);
+  // Resumen por almacén en pesos (valor absoluto de la diferencia): lo que hay para aprobar, lo aprobado (y ajustado),
+  // lo rechazado y lo que todavía no llegó (recontar, justificar, en conteo).
+  todos.forEach(function (r) {
+    if (!r.evaluacion || r.estado === 'PENDIENTE' || r.estado === 'OK') return;
+    var a = resumen[r.grupo.a] = resumen[r.grupo.a] || { almacen: r.grupo.a, aprobar: 0, aprobado: 0, ajustado: 0, rechazado: 0, noLlego: 0,
+      nAprobar: 0, nAprobado: 0, nRechazado: 0, nNoLlego: 0 };
+    var v = Math.abs(r.evaluacion.diferenciaValor);
+    if (r.estado === 'JUSTIFICADO' || r.estado === 'PREAPROBADO') { a.aprobar += v; a.nAprobar++; }
+    else if (r.estado === 'APROBADO') { a.aprobado += v; a.nAprobado++; if (ajuste[r.clave] && ajuste[r.clave].estado === 'AJUSTADO') a.ajustado += v; }
+    else if (r.estado === 'RECHAZADO') { a.rechazado += v; a.nRechazado++; }
+    else { a.noLlego += v; a.nNoLlego++; }
+  });
+  var lista = todos.filter(function (r) {
     return ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'].indexOf(r.estado) >= 0;
   }).map(function (r) {
     var g = r.grupo, j = r.justificacion;
     return { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, cantidadSap: g.q,
       cantidadFisica: r.cantidadFisica, diferencia: r.evaluacion.diferencia, diferenciaValor: r.evaluacion.diferenciaValor,
       motivo: j.motivo + ' ' + (motivoTexto[j.motivo] || ''), detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider,
+      informe: /^INFORME DEL ANALISTA/.test(String(j.detalle)), conteos: conteosPorRonda_(x.reg, r.clave),
+      ajuste: ajuste[r.clave] ? ajuste[r.clave].estado : '',
       estado: r.estado, decisiones: (r.decisiones || []).map(function (d) { return d.decision + ' · ' + d.aprobador + (d.comentario ? ': ' + d.comentario : ''); }) };
   });
-  lista.sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
-  return { habilitadas: x.cfg.aprobacionesHabilitadas, rol: u.rol, lista: lista };
+  lista.sort(function (a, b) { return (b.informe ? 1 : 0) - (a.informe ? 1 : 0) || Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
+  return { habilitadas: x.cfg.aprobacionesHabilitadas, rol: u.rol, lista: lista,
+    resumen: Object.keys(resumen).sort().map(function (k) { return resumen[k]; }) };
 }
 
 /** datos: {claves, decision: PREAPROBADO | APROBADO | RECHAZADO, comentario} */
@@ -795,14 +878,18 @@ function apiAprobar(token, datos) {
       (x.reg.decisiones[k] = x.reg.decisiones[k] || []).push({ fecha: Date.now() + 1, decision: datos.decision, aprobador: u.nombre, comentario: datos.comentario || '' });
       cambiados.push(k);
     });
+    var lineas = 0;
     if (filas.length) {
       var h = hoja_(HOJAS.APROBACIONES);
       var ini = h.getLastRow() + 1;
       h.getRange(ini, 4, filas.length, 1).setNumberFormat('@');
       h.getRange(ini, 1, filas.length, 11).setValues(filas);
-      actualizarResultados_(cambiados.map(function (k) { return resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc); }));
+      var nuevos = cambiados.map(function (k) { return resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc); });
+      actualizarResultados_(nuevos);
+      // Lo aprobado pasa a Para SAP con el formato de zmm_inventario_proc.
+      if (datos.decision === 'APROBADO') lineas = agregarParaSap_(x, nuevos.filter(function (r) { return r.estado === 'APROBADO'; }), u);
     }
-    return { registradas: filas.length };
+    return { registradas: filas.length, lineasSap: lineas };
   } finally {
     lock.releaseLock();
   }
@@ -850,4 +937,200 @@ function apiMarcarImpresos(token, numeros) {
     if (m) h.getRange(m.fila, C_REG.impreso + 1).setValue(fecha);
   });
   return (numeros || []).length;
+}
+
+/* ---------- Para SAP: líneas para zmm_inventario_proc ---------- */
+
+/** Stock SAP por lote de un artículo (en su estado de stock). */
+function stockPorLote_(stock, g) {
+  var m = {};
+  stock.forEach(function (f) {
+    if (f.almacen !== g.a || f.material !== g.m) return;
+    var cant = f[CAMPO_ESTADO[g.e] || 'libre'];
+    if (cant) m[f.lote] = (m[f.lote] || 0) + cant;
+  });
+  return m;
+}
+
+/**
+ * Líneas de un artículo aprobado con el formato de zmm_inventario_proc: cantidad contada por lote (por pedido, posición
+ * y lote en los almacenes con pedido). Lotes de SAP no encontrados van con Cero = X y la cantidad vacía.
+ * Quedan para REVISAR: lote de otro almacén, sin lote, Trans./Trasl., Devolución o Tipo Stock sin código en Config.
+ */
+function lineasParaSap_(cfg, reg, r, stockLotes, aprobo, fechaAprob) {
+  var g = r.grupo;
+  var conPedido = cfg.almacenesConPedido.indexOf(g.a) >= 0;
+  var ronda = (reg.porClave[r.clave] || []).filter(function (c) { return c.ronda === r.ronda; });
+  var grupos = {}, orden = [];
+  var agregar = function (pedido, posicion, lote, cant, tipoLote) {
+    var k = pedido + '|' + posicion + '|' + lote;
+    if (!grupos[k]) { grupos[k] = { pedido: pedido, posicion: posicion, lote: lote, cantidad: 0, tipoLote: tipoLote }; orden.push(k); }
+    grupos[k].cantidad += num_(cant);
+    if (tipoLote && tipoLote !== 'SAP') grupos[k].tipoLote = tipoLote;
+  };
+  ronda.forEach(function (c) { agregar(conPedido ? c.pedido || '' : '', conPedido ? c.posicion || '' : '', c.lote || '', c.cantidad, c.tipoLote); });
+  var contados = {};
+  orden.forEach(function (k) { contados[grupos[k].lote] = true; });
+  Object.keys(stockLotes).forEach(function (l) { if (!contados[l]) agregar('', '', l, 0, 'SAP'); });
+  var tipoStock = cfg.tipoStock[g.e];
+  var sapUsado = {};
+  return orden.map(function (k) {
+    var x = grupos[k];
+    var cant = Math.round(x.cantidad * 1e6) / 1e6;
+    var sap = sapUsado[x.lote] ? 0 : (stockLotes[x.lote] || 0);
+    sapUsado[x.lote] = true;
+    var obs = x.tipoLote === 'OTRO_ALMACEN' ? 'Lote de otro almacén: hacer el traslado antes de ajustar'
+      : x.tipoLote === 'SIN_LOTE' ? 'Contado sin lote: definir el lote y trasladar'
+      : g.e === 'Traslado' ? 'Trans./Trasl.: regularizar con el movimiento de traslado'
+      : g.e === 'Devolución' ? 'Devolución: pasar a libre o bloqueado antes de ajustar'
+      : !tipoStock ? 'Falta el código de Tipo Stock ' + g.e + ' en Config'
+      : conPedido && (!x.pedido || !x.posicion) ? 'Falta pedido o posición' : '';
+    return [nuevoId_('S') + orden.indexOf(k), obs ? 'REVISAR' : 'PENDIENTE', conPedido ? 2 : 3, g.a, x.pedido, x.posicion, g.m, x.lote,
+      tipoStock ? Number(tipoStock) || tipoStock : '', cant > 0 ? cant : '', String(g.u || '').toUpperCase(), cant > 0 ? '' : 'X',
+      cfg.fechaAjusteSap, cfg.textoAjusteSap, Math.round((cant - sap) * 1e6) / 1e6, Math.round((cant - sap) * (g.p || 0) * 100) / 100,
+      aprobo, fechaAprob, '', g.e, obs];
+  });
+}
+
+function escribirParaSap_(filas) {
+  if (!filas.length) return;
+  var ss = ss_();
+  var h = ss.getSheetByName(HOJAS.PARA_SAP);
+  var enc = ENCABEZADOS[HOJAS.PARA_SAP];
+  if (!h) {
+    h = ss.insertSheet(HOJAS.PARA_SAP);
+    h.getRange(1, 1, 1, enc.length).setValues([enc]).setFontWeight('bold').setBackground('#1F3864').setFontColor('#FFFFFF');
+    h.setFrozenRows(1);
+  }
+  var ini = h.getLastRow() + 1;
+  if (h.getMaxRows() < ini + filas.length) h.insertRowsAfter(h.getMaxRows(), ini + filas.length - h.getMaxRows());
+  h.getRange(ini, C_PSAP.pedido + 1, filas.length, 4).setNumberFormat('@');
+  h.getRange(ini, C_PSAP.fecha + 1, filas.length, 1).setNumberFormat('@');
+  h.getRange(ini, C_PSAP.doc + 1, filas.length, 1).setNumberFormat('@');
+  h.getRange(ini, 1, filas.length, enc.length).setValues(filas);
+}
+
+/** Lee Para SAP. Devuelve [] si la pestaña no existe. */
+function leerParaSap_() {
+  var h = ss_().getSheetByName(HOJAS.PARA_SAP);
+  if (!h || h.getLastRow() < 2) return [];
+  return h.getRange(2, 1, h.getLastRow() - 1, ENCABEZADOS[HOJAS.PARA_SAP].length).getValues().map(function (f, i) {
+    return { fila: i + 2, id: String(f[C_PSAP.id]), estado: normalizarTexto_(f[C_PSAP.estado]), opcion: num_(f[C_PSAP.opcion]) || 3,
+      almacen: texto_(f[C_PSAP.almacen]), pedido: String(f[C_PSAP.pedido]).trim(), posicion: String(f[C_PSAP.posicion]).trim(),
+      material: material_(f[C_PSAP.material]), lote: texto_(f[C_PSAP.lote]), tipoStock: f[C_PSAP.tipoStock], cantidad: f[C_PSAP.cantidad],
+      um: String(f[C_PSAP.um]), cero: String(f[C_PSAP.cero]).trim().toUpperCase(), fecha: f[C_PSAP.fecha] instanceof Date ? fechaSap_(f[C_PSAP.fecha]) : String(f[C_PSAP.fecha]),
+      texto: String(f[C_PSAP.texto]).toUpperCase(), difCantidad: num_(f[C_PSAP.difCantidad]), difValor: num_(f[C_PSAP.difValor]),
+      aprobo: String(f[C_PSAP.aprobo]), fechaAprob: f[C_PSAP.fechaAprob] instanceof Date ? Utilities.formatDate(f[C_PSAP.fechaAprob], TZ, 'dd/MM HH:mm') : String(f[C_PSAP.fechaAprob]),
+      doc: String(f[C_PSAP.doc]), estadoStock: String(f[C_PSAP.estadoStock] || 'Libre'), obs: String(f[C_PSAP.obs]) };
+  }).filter(function (l) { return l.id && l.material; });
+}
+
+/** Estado de ajuste por artículo según Para SAP: AJUSTADO si todas sus líneas vigentes están ajustadas. */
+function estadoAjustePorClave_(lineas) {
+  var m = {};
+  lineas.forEach(function (l) {
+    if (l.estado === 'ANULADO') return;
+    var k = claveResultado_(l.almacen, l.material, l.estadoStock);
+    var e = m[k] = m[k] || { ajustado: 0, pendiente: 0, docs: {} };
+    if (l.estado === 'AJUSTADO') { e.ajustado++; if (l.doc) e.docs[l.doc] = true; } else e.pendiente++;
+  });
+  Object.keys(m).forEach(function (k) { m[k].estado = m[k].pendiente ? 'PENDIENTE' : 'AJUSTADO'; m[k].docs = Object.keys(m[k].docs); });
+  return m;
+}
+
+/** Al aprobar: anula las líneas viejas sin ajustar del artículo y agrega las nuevas. */
+function agregarParaSap_(x, resultados, u) {
+  if (!resultados.length) return 0;
+  var stock = leerStockSap_();
+  var claves = {};
+  resultados.forEach(function (r) { claves[r.clave] = true; });
+  var h = ss_().getSheetByName(HOJAS.PARA_SAP);
+  if (h) leerParaSap_().forEach(function (l) {
+    if ((l.estado === 'PENDIENTE' || l.estado === 'REVISAR') && claves[claveResultado_(l.almacen, l.material, l.estadoStock)]) {
+      h.getRange(l.fila, C_PSAP.estado + 1).setValue('ANULADO');
+    }
+  });
+  var filas = [];
+  resultados.forEach(function (r) {
+    filas = filas.concat(lineasParaSap_(x.cfg, x.reg, r, stockPorLote_(stock, r.grupo), u.nombre, ahora_()));
+  });
+  escribirParaSap_(filas);
+  return filas.length;
+}
+
+/** Analista: líneas de Para SAP que puede ver. */
+function apiParaSap(token) {
+  var x = contexto_(token, 'ajusteSap');
+  var cfg = x.cfg;
+  return { lineas: leerParaSap_().filter(function (l) {
+    return puede_(x.u, { a: l.almacen, e: l.estadoStock });
+  }), fecha: cfg.fechaAjusteSap, texto: cfg.textoAjusteSap, tipoStock: cfg.tipoStock };
+}
+
+/** Analista: marca líneas como ajustadas en SAP con el número de documento. */
+function apiMarcarAjustado(token, ids, doc) {
+  doc = String(doc || '').trim();
+  if (!/^\d{6,12}$/.test(doc)) throw new Error('Escribí el número de documento de SAP (solo números).');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var x = contexto_(token, 'ajusteSap');
+    var h = hoja_(HOJAS.PARA_SAP);
+    var quiero = {};
+    (ids || []).forEach(function (i) { quiero[String(i)] = true; });
+    var n = 0;
+    leerParaSap_().forEach(function (l) {
+      if (!quiero[l.id] || l.estado !== 'PENDIENTE') return;
+      h.getRange(l.fila, C_PSAP.estado + 1).setValue('AJUSTADO');
+      h.getRange(l.fila, C_PSAP.doc + 1).setNumberFormat('@').setValue(doc);
+      h.getRange(l.fila, C_PSAP.obs + 1).setValue('Ajustado por ' + x.u.nombre + ' ' + Utilities.formatDate(new Date(), TZ, 'dd/MM HH:mm'));
+      n++;
+    });
+    return { marcadas: n };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ---------- Rechazos: el analista pide reconteo o arma un informe ---------- */
+
+/** Vuelve a abrir un artículo rechazado para una ronda nueva de conteo. */
+function apiReabrir(token, clave, comentario) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var x = contexto_(token, 'reabrir');
+    var r = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
+    if (!puede_(x.u, r.grupo)) throw new Error('No tenés acceso a este artículo.');
+    if (r.estado !== 'RECHAZADO') throw new Error('Solo se vuelven a contar los artículos rechazados (' + r.estado + ').');
+    var g = r.grupo;
+    var h = hoja_(HOJAS.APROBACIONES);
+    var ini = h.getLastRow() + 1;
+    h.getRange(ini, 4).setNumberFormat('@');
+    h.getRange(ini, 1, 1, 11).setValues([[nuevoId_('A'), ahora_(), g.a, g.m, r.evaluacion ? r.evaluacion.diferenciaValor : 0, x.u.nombre,
+      x.u.areaTexto || x.u.area, 'RECONTEO', 'Reconteo pedido por el analista (ronda ' + r.ronda + ' → ' + (r.ronda + 1) + ')' +
+      (comentario ? ': ' + comentario : ''), g.e, x.u.rol]]);
+    (x.reg.reaperturas[clave] = x.reg.reaperturas[clave] || []).push({ fecha: Date.now(), ronda: r.ronda });
+    var nuevo = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
+    actualizarResultados_([nuevo]);
+    return { estado: nuevo.estado, ronda: rondaParaContar_(nuevo) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Conteos por ronda de un artículo: [{ronda, cantidad, nombres}]. */
+function conteosPorRonda_(reg, clave) {
+  var m = {};
+  (reg.porClave[clave] || []).forEach(function (c) {
+    var x = m[c.ronda] = m[c.ronda] || { ronda: c.ronda, cantidad: 0, nombres: [] };
+    x.cantidad = Math.round((x.cantidad + num_(c.cantidad)) * 1e6) / 1e6;
+    var nom = c.nombre || c.legajo;
+    if (x.nombres.indexOf(nom) < 0) x.nombres.push(nom);
+  });
+  // Una ronda cerrada sin ningún marbete (no se encontró) también es un conteo: en 0.
+  Object.keys((reg.cierres || {})[clave] || {}).forEach(function (k) {
+    if (!m[k]) m[k] = { ronda: Number(k), cantidad: 0, nombres: ['cerrado sin encontrar'] };
+  });
+  return Object.keys(m).map(Number).sort(function (a, b) { return a - b; }).map(function (k) { return m[k]; });
 }

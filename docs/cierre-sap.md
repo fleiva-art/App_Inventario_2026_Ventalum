@@ -9,9 +9,12 @@
 
 ## 2. Aprobar
 
-1. El jefe pre-aprueba o rechaza desde la app.
-2. El gerente aprueba (con o sin pre-aprobación) o rechaza.
-3. Un rechazo vuelve al líder para justificar de nuevo.
+1. Solo el gerente aprueba o rechaza (el jefe y el analista no).
+2. Lo aprobado pasa solo a la hoja *Para SAP*; el analista lo descarga desde la app (pestaña **Ajuste SAP**) para la transacción zmm_inventario_proc
+   y después carga el N° de documento.
+3. Un rechazo va al analista (Urgente > Rechazados por gerencia): pide un reconteo o arma un informe, y vuelve al gerente.
+
+> Lo que sigue (MI10 y scripts de SAP GUI) es el camino anterior y queda como alternativa.
 
 En Avance, el Pareto de diferencias y el Pareto de causas se pueden tocar para ver el detalle de cada artículo.
 

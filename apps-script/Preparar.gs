@@ -18,6 +18,7 @@ function onOpen() {
     .addSeparator()
     .addItem('Recalcular resultados', 'menuRecalcular')
     .addItem('Generar lista de ajuste SAP', 'menuGenerarAjuste')
+    .addItem('Pasar lo aprobado a "Para SAP" (zmm_inventario_proc)', 'menuParaSapAprobados')
     .addSeparator()
     .addItem('Cerrar artículos sin respuesta', 'menuCerrarSinRespuesta')
     .addItem('Activar cierre automático (cada 10 minutos)', 'menuActivarCierreAuto')
@@ -175,6 +176,49 @@ function menuCerrarSinRespuesta() {
   if (resp !== ui.Button.YES) return;
   var r = cerrarSinRespuesta_();
   ui.alert(r.cerrados + ' artículos cerrados.');
+}
+
+/**
+ * Carga en Para SAP los artículos ya aprobados que todavía no tienen líneas (aprobados antes de esta versión).
+ * Quedan PENDIENTE los que en el comentario de la aprobación dicen "PENDIENTE DE AJUSTE"; el resto, AJUSTADO
+ * (se ajustaron en SAP antes de la app). El Estado se puede cambiar a mano en la pestaña.
+ */
+function paraSapAprobados_(soloContar) {
+  var cat = catalogo_(), reg = cargarRegistros_(), cfg = leerConfig_(), exc = leerExcepciones_();
+  var ya = estadoAjustePorClave_(leerParaSap_());
+  var aprobados = todasLasClaves_(cat, reg).map(function (k) { return resultadoDe_(cat, reg, k, cfg, exc); })
+    .filter(function (r) { return r.estado === 'APROBADO' && !ya[r.clave]; });
+  var pendientes = aprobados.filter(function (r) {
+    var d = r.decisiones[r.decisiones.length - 1];
+    return /PENDIENTE DE AJUSTE/i.test(String(d && d.comentario || ''));
+  });
+  if (soloContar) return { aprobados: aprobados.length, pendientes: pendientes.length };
+  var stock = leerStockSap_();
+  var esPend = {};
+  pendientes.forEach(function (r) { esPend[r.clave] = true; });
+  var filas = [];
+  aprobados.forEach(function (r) {
+    var d = r.decisiones[r.decisiones.length - 1];
+    lineasParaSap_(cfg, reg, r, stockPorLote_(stock, r.grupo), d.aprobador, d.fecha ? new Date(d.fecha) : '').forEach(function (f) {
+      if (!esPend[r.clave]) { f[C_PSAP.estado] = 'AJUSTADO'; f[C_PSAP.obs] = 'Ajustado en SAP antes de esta versión de la app' + (f[C_PSAP.obs] ? ' · ' + f[C_PSAP.obs] : ''); }
+      filas.push(f);
+    });
+  });
+  escribirParaSap_(filas);
+  return { aprobados: aprobados.length, pendientes: pendientes.length, lineas: filas.length };
+}
+
+function menuParaSapAprobados() {
+  var ui = SpreadsheetApp.getUi();
+  var c = paraSapAprobados_(true);
+  if (!c.aprobados) { ui.alert('Todos los artículos aprobados ya están en "Para SAP".'); return; }
+  var resp = ui.alert('Pasar lo aprobado a "Para SAP"', c.aprobados + ' artículos aprobados todavía no están en la pestaña.\n\n' +
+    c.pendientes + ' dicen "PENDIENTE DE AJUSTE" en el comentario: quedan PENDIENTE para descargar el Excel.\n' +
+    (c.aprobados - c.pendientes) + ' quedan como AJUSTADO (se ajustaron en SAP antes de la app).\n\n' +
+    'Después se puede cambiar el Estado a mano. ¿Continuar?', ui.ButtonSet.YES_NO);
+  if (resp !== ui.Button.YES) return;
+  var r = paraSapAprobados_();
+  ui.alert(r.lineas + ' líneas agregadas en "Para SAP".');
 }
 
 /** Disparador cada 10 minutos (lo instala el menú). */

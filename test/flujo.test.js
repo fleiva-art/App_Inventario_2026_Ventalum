@@ -314,6 +314,83 @@ assert(!mal.ok && mal.mil === 0 && mal.lotes7 === 1, 'detecta miles leídos como
 const bien = ctx.pruebaLectura_([{ libre: 24000, lote: '07062023' }, { libre: 140000, lote: 'A1' }, { libre: 3.5, lote: '' }]);
 assert(bien.ok && bien.mil === 2 && bien.veinteMil === 2 && bien.cientoCuarentaMil === 1 && bien.conDecimales === 1);
 
+// Etapa 2: lo aprobado pasa a "Para SAP" con el formato de zmm_inventario_proc
+const psap = ctx.apiParaSap(an.token);
+assert(psap.lineas.length > 0, 'hay líneas para SAP después de aprobar');
+assert.throws(() => ctx.apiParaSap(ger.token), /permiso/, 'el gerente no ve Para SAP');
+const lArt = psap.lineas.filter(l => l.material === art.m && l.almacen === 'ALG2');
+assert(lArt.length >= 1 && lArt.every(l => l.opcion === 3 && l.fecha === '06.12.2026' && l.texto === 'INVENTARIO DIC 2026'), JSON.stringify(lArt));
+assert(psap.lineas.every(l => (l.cero === 'X') === (l.cantidad === '' || l.cantidad === 0)), 'Cero = X solo con cantidad vacía');
+assert(psap.lineas.filter(l => l.estado === 'PENDIENTE').every(l => String(l.tipoStock) === '1'), 'Libre = 1');
+const pendSap = psap.lineas.filter(l => l.estado === 'PENDIENTE');
+assert.throws(() => ctx.apiMarcarAjustado(an.token, [pendSap[0].id], 'abc'), /número de documento/);
+const idsArt = pendSap.filter(l => l.material === pendSap[0].material && l.almacen === pendSap[0].almacen).map(l => l.id);
+assert.strictEqual(ctx.apiMarcarAjustado(an.token, idsArt, '4901479999').marcadas, idsArt.length);
+assert.strictEqual(ctx.apiParaSap(an.token).lineas.find(l => l.id === pendSap[0].id).doc, '4901479999');
+console.log('Para SAP OK:', psap.lineas.length, 'líneas,', pendSap.length, 'pendientes');
+
+// Etapa 2: tabla de estado y avance en pesos
+const est = ctx.apiEstado(ger.token);
+assert(est.filas.length && est.filas.every(f => f.s !== 'PENDIENTE'));
+const fArt = est.filas.find(f => f.k === art.k);
+assert(fArt && fArt.c1 !== null && fArt.c2 !== null && fArt.n2.includes('Operario B'), JSON.stringify(fArt));
+assert.throws(() => ctx.apiEstado(lid.token), /permiso/);
+assert(ctx.apiEstado(jefe.token).filas.length);
+const avG = ctx.apiAvance(ger.token);
+assert(avG.grupos && avG.grupos.AJUSTADO.n >= 1 && avG.items.length && avG.almacenes[0].grupos, 'avance con grupos en pesos');
+assert.strictEqual(ctx.apiAvance(lid.token).grupos, null, 'el líder no ve montos');
+const apr = ctx.apiAprobaciones(ger.token);
+assert(apr.resumen.length && apr.resumen.some(r => r.aprobado !== 0), 'resumen por almacén');
+
+// Etapa 2: rechazo → analista (urgente primero) → reconteo → informe → gerente
+let paraRech = apr.lista.find(x => x.estado === 'JUSTIFICADO');
+if (!paraRech) {
+  const gJ = ctx.catalogo_().grupos;
+  const pj = pAlg.filter(a => a.st.s === 'PENDIENTE' && !['9010-1'].includes(a.k)).sort((x, y) => (gJ[y.k].v || 0) - (gJ[x.k].v || 0))[0];
+  assert(ctx.apiRegistrar(jefe.token, [{ numero: '9010-8501', almacen: 'ALG1', material: pj.m, lote: pj.l[0], estado: 'Libre', cantidad: 0 }])[0].ok);
+  ctx.apiCerrarArticulo(jefe.token, pj.k);
+  assert(ctx.apiRegistrar(an.token, [{ numero: '9001-8501', almacen: 'ALG1', material: pj.m, lote: pj.l[0], estado: 'Libre', cantidad: 0 }])[0].ok);
+  ctx.apiCerrarArticulo(an.token, pj.k);
+  const aJust = ctx.apiUrgente(an.token).justificar.find(x => x.clave === pj.k);
+  assert(aJust, 'hay algo para justificar');
+  ctx.apiJustificar(an.token, { clave: aJust.clave, motivo: 'M01', detalle: 'Faltante en planta' });
+  paraRech = ctx.apiAprobaciones(ger.token).lista.find(x => x.clave === aJust.clave);
+}
+assert(paraRech, 'hay un justificado para rechazar');
+assert.throws(() => ctx.apiAprobar(ger.token, { claves: [paraRech.clave], decision: 'RECHAZADO' }), /comentario/);
+ctx.apiAprobar(ger.token, { claves: [paraRech.clave], decision: 'RECHAZADO', comentario: 'Monto alto, revisar' });
+const urgAn = ctx.apiUrgente(an.token);
+assert(urgAn.rechazados.some(x => x.clave === paraRech.clave && /Monto alto/.test(x.rechazo) && x.conteos.length), 'el analista lo ve en rechazados');
+assert(!ctx.apiUrgente(lid.token).justificar.some(x => x.clave === paraRech.clave), 'el líder no lo ve');
+assert.throws(() => ctx.apiReabrir(lid.token, paraRech.clave), /permiso/);
+const rondaAntes = ctx.resultadoDe_(ctx.catalogo_(), ctx.cargarRegistros_(), paraRech.clave, ctx.leerConfig_(), ctx.leerExcepciones_()).ronda;
+const reab = ctx.apiReabrir(an.token, paraRech.clave, 'Contar de nuevo');
+assert.strictEqual(reab.estado, 'RECONTAR'); assert.strictEqual(reab.ronda, rondaAntes + 1);
+assert(ctx.apiUrgente(an.token).recontar[0].clave === paraRech.clave, 'el reabierto aparece primero en recontar');
+assert.throws(() => ctx.apiReabrir(an.token, paraRech.clave), /rechazados/);
+const pr = paraRech.clave.split('|');
+const gPR = ctx.catalogo_().grupos[paraRech.clave];
+let rr3 = ctx.apiRegistrar(jefe.token, [{ numero: '9010-8001', almacen: pr[0], material: pr[1], lote: (gPR.l || [''])[0] || '', estado: pr[2], cantidad: 0 }]);
+assert(rr3[0].ok, JSON.stringify(rr3));
+ctx.apiCerrarArticulo(jefe.token, paraRech.clave);
+let rPR = ctx.resultadoDe_(ctx.catalogo_(), ctx.cargarRegistros_(), paraRech.clave, ctx.leerConfig_(), ctx.leerExcepciones_());
+assert.strictEqual(rPR.ronda, rondaAntes + 1);
+assert(['JUSTIFICAR', 'OK'].includes(rPR.estado), 'la justificación vieja ya no vale: ' + rPR.estado);
+if (rPR.estado === 'JUSTIFICAR') {
+  ctx.apiJustificar(an.token, { clave: paraRech.clave, motivo: 'M01', detalle: 'No está en ningún almacén', informe: { movimientos: '-40' } });
+  const apr2 = ctx.apiAprobaciones(ger.token).lista.find(x => x.clave === paraRech.clave);
+  assert(apr2.estado === 'JUSTIFICADO' && apr2.informe && /INFORME DEL ANALISTA/.test(apr2.detalle) && /3º conteo|2º conteo/.test(apr2.detalle) && /-40/.test(apr2.detalle), apr2.detalle);
+  assert.strictEqual(ctx.apiAprobaciones(ger.token).lista[0].clave, paraRech.clave, 'el informe aparece primero para el gerente');
+}
+const antesR = JSON.stringify(hojas['Resultados'].d.find(f => f[0] === pr[0] && f[1] === pr[1] && f[4] === pr[2]).slice(0, 14));
+ctx.recalcularTodo_();
+assert.strictEqual(JSON.stringify(hojas['Resultados'].d.find(f => f[0] === pr[0] && f[1] === pr[1] && f[4] === pr[2]).slice(0, 14)), antesR, 'reapertura: incremental = completo');
+console.log('Rechazo, reconteo e informe OK');
+
+// Etapa 2: carga de lo aprobado antes de Para SAP
+const cuenta0 = ctx.paraSapAprobados_(true);
+assert.strictEqual(cuenta0.aprobados, 0, 'todo lo aprobado ya tiene líneas');
+
 // doPost
 const resp = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ fn: 'inicio', args: [op.token] }) } }));
 assert(resp.ok && resp.data.usuario.legajo === '523');

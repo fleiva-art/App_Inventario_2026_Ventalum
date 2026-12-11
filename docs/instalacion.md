@@ -51,9 +51,18 @@ Se agregan como filas nuevas en Config (columna A el parámetro, columna B el va
 | Impresión habilitada | NO | SI vuelve a mostrar la pestaña Imprimir |
 | Minutos para cierre automático | 10 | Minutos sin respuesta para cerrar un artículo solo. 0 = no cerrar |
 | Almacenes con pedido y posición | VIDR | Almacenes donde el conteo pide pedido y posición (separados por coma) |
+| Fecha del ajuste SAP | 06.12.2026 | Fecha que va en el Excel para zmm_inventario_proc |
+| Texto libre ajuste SAP | INVENTARIO DIC 2026 | Texto libre del Excel (va en mayúsculas) |
+| Tipo Stock Libre | 1 | Código de tipo de stock para el Excel |
+| Tipo Stock Calidad | (vacío) | Completar cuando se confirme en SAP. Mientras esté vacío, esas líneas quedan en REVISAR |
+| Tipo Stock Bloqueado | (vacío) | Ídem |
 
 Para que el cierre automático corra solo: **Inventario > Activar cierre automático (cada 10 minutos)** (una sola vez).
 **Inventario > Cerrar artículos sin respuesta** muestra cuántos hay y los cierra si se confirma.
+
+Una sola vez, después de publicar esta versión: **Inventario > Pasar lo aprobado a "Para SAP" (zmm_inventario_proc)**.
+Crea las líneas de lo que ya estaba aprobado. Lo que tenía "PENDIENTE DE AJUSTE EN SAP" en el comentario queda PENDIENTE;
+el resto queda AJUSTADO ("Ajustado en SAP antes de esta versión de la app"). Si algo de eso no se ajustó, cambiale el Estado a PENDIENTE en la hoja.
 
 ## 5. Asignar materiales y operarios a cada líder
 
@@ -79,8 +88,10 @@ Para que el cierre automático corra solo: **Inventario > Activar cierre automá
 - **Producción, Logística, Ingeniería, etc.:** en sus almacenes, el stock **Libre** y **Trans./Trasl.** (se elige al entrar al almacén).
 - **Calidad:** en todos los almacenes, el stock en **Control de calidad, Bloqueado y Devolución**. En los almacenes que solo tiene
   asignados Calidad (RET1, RET2, REC1, REC2, SCP1, SCP2, DEV1) ve todo, también Libre y Trans./Trasl.
-- **Analista:** todo.
-- Las diferencias en Trans./Trasl. y Devolución salen en *Ajuste SAP* como REVISAR (no van por MI10).
+- **Analista:** todo. Cuenta, recuenta, justifica, ve la tabla de Estado, trabaja los rechazados y hace el Ajuste SAP. No aprueba.
+- **Jefe:** igual que el líder, más montos, detalle y la tabla de Estado.
+- **Gerente:** Avance, Estado y Aprobar. Es el único que aprueba o rechaza. No cuenta.
+- Las diferencias en Trans./Trasl. y Devolución salen en *Para SAP* como REVISAR.
 
 ## 7. Pruebas locales
 

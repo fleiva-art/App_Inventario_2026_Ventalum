@@ -74,6 +74,28 @@ Tolerancia: % por clase ABC (más un adicional para KG, L, M, M2), monto mínimo
 | Registro de marbetes, Cierres, Justificaciones, Aprobaciones | App |
 | Resultados | App (una fila por artículo, se puede recalcular) |
 | Ajuste SAP | Menú Inventario > Generar lista de ajuste SAP |
+| Para SAP | App: cada aprobación del gerente agrega sus líneas (formato zmm_inventario_proc); el analista marca el N° de documento |
+
+## Pantallas por rol (etapa 2)
+
+| Pantalla | Quién | Qué tiene |
+|---|---|---|
+| Urgente | Líder, jefe, analista | Primero los **rechazados por gerencia** (solo analista): *Pedir reconteo* abre una ronda nueva y aparece primero en "Para recontar"; *Hacer informe* arma el informe con SAP, los conteos de cada ronda, los movimientos y la conclusión, y vuelve al gerente |
+| Avance | Todos menos personal | *Camino al ajuste en pesos* (con montos): % del valor contado, ajustado en SAP sobre el total con diferencia, aprobado sin ajustar, en aprobación, rechazado, por recontar o justificar, IRA. Cada indicador abre el detalle por almacén y por artículo. Paneles desplegables de avance y estado por almacén. Pareto por monto filtrable por almacén y faltante/sobrante, con cuántos artículos explican el 80% |
+| Estado | Jefe, gerente, analista | Tabla de artículos contados: SAP, 1º/2º/3º conteo (y quién contó), estado, diferencia en cantidad y en pesos. Filtros, búsqueda, orden por columna, páginas de 100 y descarga a Excel |
+| Aprobar | Gerente | Resumen por almacén (para aprobar, aprobado, rechazado, no llegó y % aprobado, en valor absoluto). Los informes del analista aparecen primero. El botón muestra cuántos artículos y cuánta plata se aprueban |
+| Ajuste SAP | Analista | Líneas de *Para SAP* (Para ajustar, Revisar, Ajustados, Anulados). Descarga un Excel por opción (op. 3 general; op. 2 con pedido para Vidrios) y carga el N° de documento |
+
+### Rechazo
+
+Gerente rechaza (con comentario) → el artículo pasa al analista (no al líder) → reconteo (ronda nueva; la justificación anterior deja de valer)
+o informe → vuelve a *Aprobar* con la marca "Informe del analista".
+
+### Excel para SAP
+
+Una fila por lote. Cantidad contada (no la diferencia): SAP calcula la diferencia contra el stock del momento, por eso hay que subirlo
+sin movimientos pendientes del material. Si el lote se contó en 0, Cero = X y la cantidad va vacía. Lotes de SAP que no se contaron van con Cero = X.
+Todo en mayúsculas, fecha con puntos. Cada opción va en un archivo aparte porque SAP lee solo la primera hoja.
 
 ## Velocidad
 

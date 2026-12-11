@@ -72,7 +72,7 @@ function lotesDeMaterial_(cat, material) {
 
 /** Lee los registros que cambian durante el conteo. */
 function cargarRegistros_() {
-  var r = { marbetes: {}, porClave: {}, cierres: {}, justificaciones: {}, decisiones: {}, maxPorLegajo: {} };
+  var r = { marbetes: {}, porClave: {}, cierres: {}, justificaciones: {}, decisiones: {}, reaperturas: {}, maxPorLegajo: {} };
   datos_(HOJAS.REGISTRO).forEach(function (f, i) {
     if (!f[C_REG.numero]) return;
     var c = {
@@ -108,6 +108,12 @@ function cargarRegistros_() {
   datos_(HOJAS.APROBACIONES, 11).forEach(function (f) {
     if (!f[C_APROB.almacen]) return;
     var k = claveResultado_(f[C_APROB.almacen], material_(f[C_APROB.material]), f[C_APROB.estado] || 'Libre');
+    // "RECONTEO": el analista reabrió un rechazado. El comentario dice qué ronda se reabrió ("ronda 2").
+    if (f[C_APROB.decision] === 'RECONTEO') {
+      (r.reaperturas[k] = r.reaperturas[k] || []).push({ fecha: f[C_APROB.fecha] instanceof Date ? f[C_APROB.fecha].getTime() : 0,
+        ronda: num_(String(f[C_APROB.comentario]).match(/ronda (\d+)/i) ? String(f[C_APROB.comentario]).match(/ronda (\d+)/i)[1] : 0) });
+      return;
+    }
     (r.decisiones[k] = r.decisiones[k] || []).push({
       fecha: f[C_APROB.fecha] instanceof Date ? f[C_APROB.fecha].getTime() : 0, decision: f[C_APROB.decision],
       aprobador: f[C_APROB.aprobador], comentario: f[C_APROB.comentario], rol: f[C_APROB.rol]
@@ -119,7 +125,7 @@ function cargarRegistros_() {
 function resultadoDe_(cat, reg, clave, cfg, excepciones) {
   var g = grupoDe_(cat, clave);
   var r = derivarResultado_({ cantidad: g.q, precio: g.p, clase: g.c, umb: g.u }, reg.porClave[clave] || [], reg.cierres[clave],
-    reg.justificaciones[clave], reg.decisiones[clave], cfg, excepciones[g.a + '|' + g.m]);
+    reg.justificaciones[clave], reg.decisiones[clave], cfg, excepciones[g.a + '|' + g.m], (reg.reaperturas || {})[clave]);
   r.grupo = g;
   r.clave = clave;
   return r;

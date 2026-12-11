@@ -6,7 +6,7 @@ var HOJAS = {
   CONFIG: 'Config', USUARIOS: 'Usuarios', ALMACENES: 'Almacenes', MOTIVOS: 'Motivos',
   STOCK: 'Stock SAP', EXCEPCIONES: 'Excepciones', ASIGNACION: 'Asignación de materiales', OBJETIVOS: 'Objetivos', REGISTRO: 'Registro de marbetes',
   CIERRES: 'Cierres', RESULTADOS: 'Resultados', JUSTIFICACIONES: 'Justificaciones',
-  APROBACIONES: 'Aprobaciones', AJUSTE: 'Ajuste SAP', SIMULACION: 'Simulación 2025'
+  APROBACIONES: 'Aprobaciones', AJUSTE: 'Ajuste SAP', PARA_SAP: 'Para SAP', SIMULACION: 'Simulación 2025'
 };
 
 var ENCABEZADOS = {
@@ -22,6 +22,10 @@ var ENCABEZADOS = {
     'Líder', 'Estado stock'],
   'Aprobaciones': ['ID', 'Fecha y hora', 'Almacén', 'Material', 'Diferencia $', 'Aprobador', 'Área', 'Decisión', 'Comentario',
     'Estado stock', 'Rol'],
+  // Líneas para la transacción zmm_inventario_proc: se agregan al aprobar el gerente. Opción 3 (no PROC sin pedidos)
+  // u opción 2 (no PROC con pedidos, Vidrios). Estado: PENDIENTE, REVISAR, AJUSTADO o ANULADO (se puede cambiar a mano).
+  'Para SAP': ['ID', 'Estado', 'Opción', 'Almacen', 'Pedido', 'Posicion', 'Material', 'Lote', 'Tipo Stock', 'Cantidad', 'UM', 'Cero',
+    'Fecha', 'Texto Libre', 'Dif. cantidad', 'Dif. $', 'Aprobó', 'Fecha aprobación', 'Doc. SAP', 'Estado stock', 'Observación'],
   'Ajuste SAP': ['Grupo', 'Tipo', 'Centro', 'Almacén', 'Estado stock', 'Material', 'Lote', 'Cantidad física', 'UMB', 'Stock especial',
     'Proveedor', 'Doc. inventario', 'Estado carga', 'Mensaje']
 };
@@ -38,6 +42,8 @@ var C_OBJ = { almacen: 0, material: 1, descripcion: 2, umb: 3, estado: 4, cantid
   clase: 9, prioridad: 10, tolerancia: 11, lider: 12, area: 13, lotes: 14 };
 var C_JUST = { id: 0, fecha: 1, almacen: 2, material: 3, diferencia: 4, diferenciaValor: 5, motivo: 6, detalle: 7, evidencia: 8,
   lider: 9, estado: 10 };
+var C_PSAP = { id: 0, estado: 1, opcion: 2, almacen: 3, pedido: 4, posicion: 5, material: 6, lote: 7, tipoStock: 8, cantidad: 9, um: 10,
+  cero: 11, fecha: 12, texto: 13, difCantidad: 14, difValor: 15, aprobo: 16, fechaAprob: 17, doc: 18, estadoStock: 19, obs: 20 };
 var C_APROB = { id: 0, fecha: 1, almacen: 2, material: 3, diferenciaValor: 4, aprobador: 5, area: 6, decision: 7, comentario: 8,
   estado: 9, rol: 10 };
 
@@ -200,9 +206,26 @@ function leerConfig_() {
     // almacenes donde el conteo pide pedido y posición (Vidrios).
     impresionHabilitada: si('Impresión habilitada', false),
     minutosCierreAuto: v('Minutos para cierre automático', 10),
+    // Excel para SAP (zmm_inventario_proc). Tipo Stock: Libre = 1; Calidad y Bloqueado se completan en Config.
+    fechaAjusteSap: fechaSap_(p['Fecha del ajuste SAP'], '06.12.2026'),
+    textoAjusteSap: String(p['Texto libre ajuste SAP'] || 'INVENTARIO DIC 2026').trim().toUpperCase(),
+    tipoStock: { Libre: String(p['Tipo Stock Libre'] === undefined || p['Tipo Stock Libre'] === '' ? '1' : p['Tipo Stock Libre']).trim(),
+      Calidad: String(p['Tipo Stock Calidad'] === undefined ? '' : p['Tipo Stock Calidad']).trim(),
+      Bloqueado: String(p['Tipo Stock Bloqueado'] === undefined ? '' : p['Tipo Stock Bloqueado']).trim() },
     almacenesConPedido: listaAlmacenes_(p['Almacenes con pedido y posición'] === undefined || p['Almacenes con pedido y posición'] === '' ? 'VIDR' :
       p['Almacenes con pedido y posición']).lista
   };
+}
+
+/** Fecha con puntos (dd.mm.aaaa) para SAP, aunque en Config la escriban como fecha o con barras. */
+function fechaSap_(v, def) {
+  if (v instanceof Date) return Utilities.formatDate(v, TZ, 'dd.MM.yyyy');
+  var t = String(v === undefined || v === null ? '' : v).trim();
+  if (!t) return def;
+  var m = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+  if (!m) return t;
+  var y = m[3].length === 2 ? '20' + m[3] : m[3];
+  return ('0' + m[1]).slice(-2) + '.' + ('0' + m[2]).slice(-2) + '.' + y;
 }
 
 function leerExcepciones_() {

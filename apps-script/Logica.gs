@@ -156,12 +156,30 @@ function evaluarDiferencia_(p, cfg, excepcion) {
  * conteos: [{ronda, cantidad, fecha}] sin anulados. cierres: {ronda: true}.
  * justificaciones / decisiones: listas con {fecha (ms)}; decisiones con {decision}.
  */
-function derivarResultado_(grupo, conteos, cierres, justificaciones, decisiones, cfg, excepcion) {
+/**
+ * reaperturas: [{fecha}] — el analista pidió volver a contar un artículo rechazado. Mientras no haya marbetes ni cierre
+ * de una ronda nueva, el artículo queda para RECONTAR; justificaciones y decisiones anteriores dejan de contar.
+ */
+function derivarResultado_(grupo, conteos, cierres, justificaciones, decisiones, cfg, excepcion, reaperturas) {
   cierres = cierres || {};
   var ronda = conteos.reduce(function (s, c) { return Math.max(s, c.ronda); }, 0);
   Object.keys(cierres).forEach(function (k) { if (cierres[k]) ronda = Math.max(ronda, Number(k)); });
   var r = { ronda: ronda, cantidadFisica: 0, marbetes: 0, evaluacion: null, completo: false };
   if (!ronda) { r.estado = 'PENDIENTE'; return r; }
+  var reap = (reaperturas || []).reduce(function (m, x) { return !m || x.fecha >= m.fecha ? x : m; }, null);
+  if (reap) {
+    if (reap.ronda >= ronda) {
+      r.ronda = ronda;
+      conteos.forEach(function (c) { if (c.ronda === ronda) { r.cantidadFisica += num_(c.cantidad); r.marbetes++; } });
+      r.cantidadFisica = Math.round(r.cantidadFisica * 1e6) / 1e6;
+      r.evaluacion = evaluarDiferencia_({ cantidadSap: grupo.cantidad, cantidadFisica: r.cantidadFisica, precio: grupo.precio, clase: grupo.clase, umb: grupo.umb }, cfg, excepcion);
+      r.estado = 'RECONTAR'; r.rondaRequerida = reap.ronda + 1; r.reabierto = true;
+      return r;
+    }
+    justificaciones = (justificaciones || []).filter(function (j) { return j.fecha > reap.fecha; });
+    decisiones = (decisiones || []).filter(function (d) { return d.fecha > reap.fecha; });
+    r.reabierto = true;
+  }
   conteos.forEach(function (c) {
     if (c.ronda === ronda) { r.cantidadFisica += num_(c.cantidad); r.marbetes++; }
   });
