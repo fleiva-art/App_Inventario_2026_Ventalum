@@ -88,6 +88,17 @@
   #tip { position:fixed; pointer-events:none; background:#1d2939; color:#fff; font-size:13px; padding:6px 9px; border-radius:6px; z-index:60; display:none; max-width:260px; }
   .negativo { color:var(--mal); } .positivo { color:var(--ok); }
   .oculto { display:none !important; }
+  details.panel { background:#fff; border:1px solid var(--borde); border-radius:10px; margin:12px 0; }
+  details.panel > summary { cursor:pointer; padding:12px 14px; font-weight:bold; color:var(--azul); list-style:none; }
+  details.panel > summary::-webkit-details-marker { display:none; }
+  details.panel > summary::before { content:'▸'; display:inline-block; width:18px; transition:transform .15s; }
+  details.panel[open] > summary::before { transform:rotate(90deg); }
+  details.panel .panelc { padding:0 14px 14px; }
+  @media (min-width:700px) { .barraAcc { position:sticky; bottom:8px; box-shadow:0 4px 14px rgba(0,0,0,.12); } }
+  .kpi.click { cursor:pointer; } .kpi.click:hover { border-color:var(--azul2); }
+  .barra.multi { display:flex; } .barra.multi > div { height:100%; }
+  th.ord { cursor:pointer; white-space:nowrap; } th.ord:hover { color:var(--azul); }
+  .chip.inf { background:#ece8fc; color:#4a33b0; } .chip.aj { background:#e3ecfa; color:var(--s-aprobado); }
   #lector { width:100%; max-width:480px; margin:0 auto; background:#000; border-radius:10px; overflow:hidden; min-height:200px; }
   .cargando { position:fixed; inset:0; background:rgba(255,255,255,.55); display:flex; align-items:center; justify-content:center; z-index:50; font-weight:bold; color:var(--azul); }
   .avisos { position:fixed; left:12px; right:12px; bottom:12px; z-index:40; display:flex; flex-direction:column; gap:6px; max-width:560px; margin:0 auto; }
@@ -170,7 +181,7 @@ function api(fn) {
   $('cargando').classList.remove('oculto');
   return llamar.apply(null, args).then(function (r) { $('cargando').classList.add('oculto'); return r; }, function (e) {
     $('cargando').classList.add('oculto');
-    if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { salir(); aviso('La sesión venció. Ingresá de nuevo.', 'mal'); }
+    if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { salir(true); aviso('La sesión venció. Ingresá de nuevo.', 'mal'); }
     if (String(e.message).indexOf('CAMBIAR_PIN') >= 0) { pantallaPin(S.usuario); e = new Error('Primero elegí tu PIN.'); }
     throw e;
   });
@@ -264,7 +275,8 @@ ACC.guardarPin = function () {
   api('cambiarPin', S.token, a).then(function () { aviso('PIN guardado. La próxima vez ingresá con el nuevo.', 'ok', 6000); iniciar(); }).catch(error);
 };
 ACC.salir = function () { salir(); };
-function salir() {
+function salir(forzar) {
+  if (!forzar && S.pendiente && S.token) { avisoPendiente(); return; }
   detenerLector(); if (S.timer) clearInterval(S.timer);
   if (S.cola.length && !confirm('Hay ' + S.cola.length + ' marbetes sin enviar. Si salís quedan guardados en este celular y se envían cuando vuelvas a ingresar. ¿Salir?')) return;
   S.token = null; borrar('inv_token'); pantallaLogin();
@@ -281,23 +293,43 @@ function iniciar() {
     var p = r.usuario.permisos, b = [];
     if (p.indexOf('urgente') >= 0) b.push(['urgente', 'Urgente']);
     if (p.indexOf('avance') >= 0) b.push(['avance', 'Avance']);
-    if (p.indexOf('aprobar') >= 0 || p.indexOf('preaprobar') >= 0) b.push(['aprobar', 'Aprobar']);
+    if (p.indexOf('estado') >= 0) b.push(['estado', 'Estado']);
+    if (p.indexOf('aprobar') >= 0) b.push(['aprobar', 'Aprobar']);
+    if (p.indexOf('ajusteSap') >= 0) b.push(['ajusteSap', 'Ajuste SAP']);
     if (p.indexOf('contar') >= 0) b.push(['contar', 'Contar']);
     if (p.indexOf('imprimir') >= 0) b.push(['imprimir', 'Imprimir']);
     $('menu').innerHTML = b.map(function (x) { return '<button data-act="ir" data-arg="' + x[0] + '" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('');
     $('menu').classList.toggle('oculto', b.length < 2);
-    var inicio = r.usuario.rol === 'OPERARIO' ? 'contar' : r.usuario.rol === 'LIDER' ? 'urgente' : b[0][0];
+    S.almacenesConPedido = r.almacenesConPedido || ['VIDR'];
+    var inicio = r.usuario.rol === 'OPERARIO' ? 'contar' : (r.usuario.rol === 'LIDER' || r.usuario.rol === 'JEFE') ? 'urgente' : b[0][0];
     if (r.usuario.rol === 'ANALISTA') inicio = 'avance';
     ir(inicio);
     cargarIndice(r.versionIndice);
+    cerrarPendienteAnterior();
     mostrarCola(); enviarCola();
   }).catch(function (e) { if (String(e.message).indexOf('elegí tu PIN') >= 0) return; S.token = null; borrar('inv_token'); pantallaLogin(); error(e); });
 }
-ACC.ir = function (v) { ir(v); };
+ACC.ir = function (v) { if (S.pendiente) { avisoPendiente(); return; } ir(v); };
+/* Artículo con marbete guardado y sin responder "¿Hay más posiciones?": no se puede salir ni cambiar de pantalla. */
+function marcarPendiente(a) { S.pendiente = { clave: a.k, m: a.m, almacen: S.almacen, t: Date.now() }; guardar('inv_pendiente', S.pendiente); }
+function limpiarPendiente() { S.pendiente = null; borrar('inv_pendiente'); }
+function avisoPendiente() {
+  aviso('Primero respondé si hay más posiciones de <b>' + esc(S.pendiente.m) + '</b>.', 'aviso', 5000);
+  if (S.art && S.art.k === S.pendiente.clave && S.ultimoInfo) pantallaGuardado(S.art, S.ultimoInfo);
+}
+/** Si la app se cerró sin responder, al volver a entrar el artículo se cierra solo (salvo que otra persona lo esté contando). */
+function cerrarPendienteAnterior() {
+  var p = leer('inv_pendiente', true);
+  if (!p || !p.clave) return;
+  limpiarPendiente();
+  encolar({ accion: 'cerrar', modo: 'AUTO', clave: p.clave, numero: 'cerrar-' + p.clave + '-' + Date.now() });
+  aviso('<b>' + esc(p.m) + '</b> quedó sin responder si había más posiciones. Se cierra automáticamente con lo contado.', 'aviso', 10000);
+}
 function ir(v) {
   detenerLector(); if (S.timer) { clearInterval(S.timer); S.timer = null; }
   Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.classList.toggle('activo', b.getAttribute('data-v') === v); });
-  ({ contar: pantallaContar, urgente: pantallaUrgente, avance: pantallaAvance, aprobar: pantallaAprobar, imprimir: pantallaImprimir })[v]();
+  ({ contar: pantallaContar, urgente: pantallaUrgente, avance: pantallaAvance, aprobar: pantallaAprobar, imprimir: pantallaImprimir,
+     estado: pantallaEstado, ajusteSap: pantallaAjusteSap })[v]();
   window.scrollTo(0, 0);
 }
 
@@ -322,7 +354,7 @@ function encolar(item) { item.encolado = Date.now(); S.cola.push(item); guardar(
 function articuloDe(clave) { return S.cat && clave ? S.cat.articulos.filter(function (a) { return a.k === clave; })[0] : null; }
 function reintentar(espera, e) {
   S.enviando = false;
-  if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(); return; }
+  if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(true); return; }
   if (e && String(e.message).indexOf('CAMBIAR_PIN') >= 0) { S.enviando = false; pantallaPin(S.usuario); return; }
   var msg = e ? (e.servidor ? 'El servidor respondió: ' + e.message : 'Sin conexión con el servidor') : '';
   if (msg && msg !== S.errorCola && e.servidor) aviso('<b>No se pudieron enviar los marbetes.</b> ' + esc(e.message) + '. Se reintenta solo; si sigue, avisale al analista.', 'mal', 12000);
@@ -339,12 +371,12 @@ function enviarCola(espera) {
   S.enviando = true; S.ultimoIntento = Date.now(); mostrarCola();
   var primero = S.cola[0];
   if (primero.accion === 'cerrar') {
-    llamar('cerrarArticulo', S.token, primero.clave).then(function (r) {
+    llamar('cerrarArticulo', S.token, primero.clave, primero.modo || '').then(function (r) {
       S.enviando = false; S.errorCola = '';
       S.cola.shift(); guardar('inv_cola', S.cola);
       var a = articuloDe(primero.clave);
       if (a && r.st) a.st = r.st;
-      aviso('<b>' + esc(a ? a.m : 'Artículo') + ' terminado.</b> ' + esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 9000);
+      if (r.omitido) aviso('<b>' + esc(a ? a.m : primero.clave.split('|')[1]) + '</b>: ' + esc(r.mensaje), 'info', 7000); else aviso('<b>' + esc(a ? a.m : 'Artículo') + ' terminado.</b> ' + esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 9000);
       mostrarCola(); if (S.vistaLista) dibujarLista();
       enviarCola();
     }, function (e) {
@@ -573,7 +605,13 @@ function pantallaCarga(a, previo) {
     loteQR = previo.lote && validos.indexOf(previo.lote) >= 0 ? previo.lote : (previo.partes || []).filter(function (p) { return validos.indexOf(p) >= 0; })[0] || '';
   }
   var reconteo = a.st.r > 1 && ['RECONTAR', 'EN RECONTEO'].indexOf(a.st.s) >= 0;
-  var bloqueado = a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA';
+  var sinPermisoReconteo = a.st.r > 1 && !tiene('recontar');
+  var otraPersona = tiene('otraPersona');
+  // Quien contó la ronda anterior no puede recontar; si puede cargar por otra persona, elige a quién.
+  var bloqueado = (a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA' && !otraPersona) || sinPermisoReconteo;
+  var forzarOtro = a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA' && otraPersona;
+  var conPedido = (S.almacenesConPedido || []).indexOf(S.almacen) >= 0;
+  var volver = S.pendiente && S.pendiente.clave === a.k ? 'volverGuardado' : 'volverLista';
   var cerrado = ['JUSTIFICAR', 'JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'].indexOf(a.st.s) >= 0 && S.usuario.rol === 'OPERARIO';
   var puedeCerrar = a.st.n > 0 && ['EN CONTEO', 'EN RECONTEO', 'OK'].indexOf(a.st.s) >= 0;
   var selLote = '';
@@ -585,25 +623,97 @@ function pantallaCarga(a, previo) {
       '<option value="__SIN__">Sin lote (última opción, requiere traslado)</option></select>';
   }
   $('vista').innerHTML =
-    '<div class="fila"><button class="sec chico" data-act="volverLista">‹ Lista</button><h2 class="crece" style="margin:0">Cargar marbete</h2></div>' +
+    '<div class="fila"><button class="sec chico" data-act="' + volver + '">‹ ' + (volver === 'volverGuardado' ? 'Volver' : 'Lista') + '</button><h2 class="crece" style="margin:0">Cargar marbete</h2></div>' +
     (reconteo ? '<div class="msg mal"><b>RECONTEO</b>: contá de nuevo todas las posiciones de este artículo.</div>' : '') +
-    (bloqueado ? '<div class="msg mal">Vos contaste este artículo en la ronda anterior. El reconteo lo tiene que hacer otra persona.</div>' : '') +
+    (sinPermisoReconteo ? '<div class="msg mal">El reconteo lo hace un líder, jefe o analista. Avisale a tu líder.</div>' :
+      bloqueado ? '<div class="msg mal">Vos contaste este artículo en la ronda anterior. El reconteo lo tiene que hacer otra persona.</div>' : '') +
+    (forzarOtro ? '<div class="msg aviso">Vos contaste la ronda anterior: elegí quién hizo este reconteo.</div>' : '') +
     (cerrado ? '<div class="msg aviso">Este artículo ya está en revisión del líder. Si encontraste más, avisale.</div>' : '') +
     (a.f ? '<div class="msg aviso">Este material no tiene stock SAP en ' + esc(S.almacen) + '. Quedará marcado para revisar.</div>' : '') +
     '<div class="tarjeta"><div style="font-size:20px"><b>' + esc(a.m) + '</b></div><div>' + esc(a.d) + '</div>' +
     '<div class="sub" style="margin-top:6px">' + esc(S.almacen) + ' · ' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + esc(stockTexto(a.e)) + '</b>' : '') +
     ' · <span class="chip ' + a.c + '">' + a.c + '</span>' + (a.st.r > 1 ? ' · Ronda ' + a.st.r : '') + ' · ' + (a.st.n || 0) + ' marbete(s) cargado(s) en esta ronda</div></div>' +
     (ops ? selLote : '<p class="sub">Material sin lote.</p>') +
+    (conPedido ? '<div class="fila"><div class="crece"><label for="pedido">Pedido</label><input id="pedido" inputmode="numeric" autocomplete="off" value="' + esc(S.ultimoPedido || '') + '"></div>' +
+      '<div style="flex:0 0 34%"><label for="posicion">Posición</label><input id="posicion" inputmode="numeric" autocomplete="off"></div></div>' : '') +
     '<label for="cant">Cantidad contada (' + esc(a.u) + ')</label>' +
-    '<input id="cant" class="cantidad" type="number" inputmode="decimal" step="any" min="0">' +
+    // Texto con teclado numérico: así se puede escribir la coma decimal en cualquier celular (3,5).
+    '<input id="cant" class="cantidad" type="text" inputmode="decimal" autocomplete="off" placeholder="0">' +
+    (otraPersona ? selectorContador(a, forzarOtro) : '') +
     '<label for="obs">Observación (opcional)</label><input id="obs" placeholder="Ej: posición rack 4-B, caja abierta">' +
     '<button class="grande ok" data-act="guardar"' + (bloqueado || cerrado ? ' disabled' : '') + '>Guardar</button>' +
     (puedeCerrar ? '<button class="grande sec" data-act="cerrarArt" data-arg="' + esc(a.k) + '">No hay más posiciones de este artículo</button>' : '');
+  if (otraPersona) cargarContadores(a, forzarOtro);
   setTimeout(function () { var c = $('cant'); if (c && (!ops || $('lote').value)) c.focus(); }, 150);
 }
+ACC.volverGuardado = function () { if (S.ultimoInfo) pantallaGuardado(S.art, S.ultimoInfo); else pantallaLista(); };
+
+/* Quién contó: líder, jefe y analista pueden cargar el conteo de otra persona (de su área; el analista, de todas). */
+function selectorContador(a, forzarOtro) {
+  var otro = forzarOtro || !!S.conto;
+  return '<label>¿Quién contó?</label><div class="fila">' +
+    '<button class="chico ' + (otro ? 'sec' : '') + ' crece" data-act="contoYo"' + (forzarOtro ? ' disabled' : '') + '>Yo</button>' +
+    '<button class="chico ' + (otro ? '' : 'sec') + ' crece" data-act="contoOtro">Otra persona</button></div>' +
+    '<div id="contoSel"' + (otro ? '' : ' class="oculto"') + '><label for="conto">' + (S.usuario.rol === 'ANALISTA' ? 'Usuarios de todas las áreas' : 'Usuarios de ' + esc(S.usuario.area || 'tu área')) + '</label>' +
+    '<select id="conto"><option value="">Cargando…</option></select></div>';
+}
+function cargarContadores(a, forzarOtro) {
+  var dibujar = function (lista) {
+    var sel = $('conto'); if (!sel) return;
+    var excluir = a.st.r > 1 ? (a.st.pl || []) : [];
+    sel.innerHTML = '<option value="">Elegí quién contó…</option>' + lista.map(function (u) {
+      var no = excluir.indexOf(u.legajo) >= 0;
+      return '<option value="' + esc(u.legajo) + '"' + (no ? ' disabled' : '') + (u.legajo === S.conto && !no ? ' selected' : '') + '>' + esc(u.nombre) + ' · ' + esc(u.legajo) +
+        (S.usuario.rol === 'ANALISTA' && u.area ? ' · ' + esc(u.area) : '') + (no ? ' (hizo el conteo anterior)' : '') + '</option>';
+    }).join('');
+  };
+  if (S.contadores) return dibujar(S.contadores);
+  llamar('contadores', S.token).then(function (l) { S.contadores = l; dibujar(l); }).catch(function (e) { if ($('conto')) $('conto').innerHTML = '<option value="">No se pudo cargar la lista</option>'; });
+}
+function marcarConto(otro) {
+  $('contoSel').classList.toggle('oculto', !otro);
+  Array.prototype.forEach.call(document.querySelectorAll('[data-act=contoYo],[data-act=contoOtro]'), function (b) {
+    b.classList.toggle('sec', (b.getAttribute('data-act') === 'contoYo') === otro);
+  });
+}
+ACC.contoYo = function () { S.conto = ''; marcarConto(false); };
+ACC.contoOtro = function () { marcarConto(true); };
+
+/**
+ * Cantidad escrita en el celular: la coma es el decimal (3,5). Si hay punto con grupos de 3 cifras (1.500) se pregunta
+ * si es mil quinientos. Devuelve el número, null si está mal o undefined si la persona eligió corregir.
+ */
+function leerCantidad(txt) {
+  var t = String(txt || '').trim().replace(/\s/g, '');
+  if (!t) return null;
+  if (t.indexOf(',') >= 0) {
+    if (/^\d{1,3}(\.\d{3})+,\d+$/.test(t)) t = t.replace(/\./g, '');
+    if ((t.match(/,/g) || []).length > 1 || t.indexOf('.') >= 0) return null;
+    t = t.replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(t)) {
+    var miles = Number(t.replace(/\./g, ''));
+    if (!confirm('Escribiste ' + t + ': ¿son ' + miles + ' enteros?\n\nSi quisiste poner decimales, tocá Cancelar y usá la coma (' + t.replace('.', ',') + ').')) return undefined;
+    return miles;
+  }
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  return Number(t);
+}
 ACC.guardar = function () {
-  var a = S.art, cant = String($('cant').value).replace(',', '.');
-  if (cant === '' || isNaN(Number(cant)) || Number(cant) < 0) { aviso('Ingresá la cantidad. Si no hay material, poné 0.', 'mal'); return; }
+  var a = S.art, cant = leerCantidad($('cant').value);
+  if (cant === undefined) { $('cant').focus(); return; }
+  if (cant === null || isNaN(cant) || cant < 0) { aviso('Ingresá la cantidad con números. Para decimales usá la coma (3,5). Si no hay material, poné 0.', 'mal', 7000); return; }
+  var extra = {};
+  if ($('pedido')) {
+    extra.pedido = $('pedido').value.trim(); extra.posicion = $('posicion').value.trim();
+    if (!extra.pedido || !extra.posicion) { aviso('En ' + esc(S.almacen) + ' cargá el pedido y la posición.', 'mal'); return; }
+    S.ultimoPedido = extra.pedido;
+  }
+  if ($('conto') && !$('contoSel').classList.contains('oculto')) {
+    extra.conto = $('conto').value;
+    if (!extra.conto) { aviso('Elegí quién contó.', 'mal'); return; }
+    S.conto = extra.conto;
+    extra.contoNombre = $('conto').options[$('conto').selectedIndex].text.split(' · ')[0];
+  }
   var lote = '';
   if ($('lote')) {
     lote = $('lote').value;
@@ -614,12 +724,13 @@ ACC.guardar = function () {
       lote = '';
     }
   }
-  if (!controlCantidad(a, lote, Number(cant))) return;
-  var numero = registrarLocal(a, lote, cant, $('obs').value.trim(), 'APP');
-  recordarReciente(a, lote, Number(cant), numero);
-  pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant });
+  if (!controlCantidad(a, lote, cant)) return;
+  var numero = registrarLocal(a, lote, String(cant), $('obs').value.trim(), 'APP', extra);
+  recordarReciente(a, lote, cant, numero);
+  pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant, conto: extra.conto || '', contoNombre: extra.contoNombre || '' });
 };
-var UMB_ENTERAS = ['UN', 'TI', 'PZA', 'PZ', 'PAR', 'JGO', 'ST', 'CJ', 'UNI', 'BOL', 'ROL'];
+// Unidades de pieza: se cuentan enteras. TI (tira), M, KG, L, M2 aceptan decimales (3,5 TI de un perfil).
+var UMB_ENTERAS = ['UN', 'PZA', 'PZ', 'PAR', 'JGO', 'ST', 'CJ', 'UNI', 'BOL', 'ROL'];
 /** Revisa la cantidad antes de guardar para evitar errores de tipeo. Devuelve false si el operario no confirma. */
 function controlCantidad(a, lote, cant) {
   var umb = String(a.u || '').toUpperCase();
@@ -641,10 +752,12 @@ function recordarReciente(a, lote, cant, numero) {
   S.recientes.push({ k: a.k, lote: lote, cant: cant, numero: numero, t: Date.now() });
 }
 /** Agrega el marbete a la cola y actualiza el artículo en el celular. Devuelve el número de marbete. */
-function registrarLocal(a, lote, cant, obs, origen) {
+function registrarLocal(a, lote, cant, obs, origen, extra) {
   var numero = S.usuario.legajo + '-' + (++S.seq);
   guardar('inv_seq_' + S.usuario.legajo, String(S.seq));
-  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant, observacion: obs, origen: origen });
+  extra = extra || {};
+  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant, observacion: obs, origen: origen,
+    conto: extra.conto || '', pedido: extra.pedido || '', posicion: extra.posicion || '' });
   if (!articuloDe(a.k)) S.cat.articulos.push(a);
   var lc = (a.st.lc || []).slice();
   if (lc.indexOf(lote) < 0) lc.push(lote);
@@ -656,9 +769,11 @@ function pantallaGuardado(a, ultimo) {
   S.vistaLista = false; S.art = a; S.ultimoGuardado = ultimo.numero; S.ultimoInfo = ultimo;
   var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
   var terminado = S.cola.some(function (c) { return c.accion === 'cerrar' && c.clave === a.k; });
-  var h = '<div class="msg ok" style="font-size:18px"><b>Datos guardados</b><br>Marbete N° <span class="numero">' + esc(ultimo.numero) + '</span><br>Escribí este número en el formulario.</div>' +
+  // Hasta responder, no se puede salir ni cambiar de pantalla (si se cierra la app, el artículo se cierra solo al volver).
+  if (terminado) limpiarPendiente(); else marcarPendiente(a);
+  var h = '<div class="msg ok" style="font-size:18px"><b>Datos guardados</b><br>Marbete N° <span class="numero">' + esc(ultimo.numero) + '</span><br>Anotá este número en la ubicación.</div>' +
     '<div class="tarjeta"><b>' + esc(a.m) + '</b> · ' + esc(a.d) + '<div class="sub">Lote ' + esc(ultimo.lote || 'sin lote') + ' · ' + n(ultimo.cantidad) + ' ' + esc(a.u) +
-    ' · ' + (a.st.n || 0) + ' marbete(s) de este artículo en esta ronda</div></div>';
+    ' · ' + (a.st.n || 0) + ' marbete(s) de este artículo en esta ronda' + (ultimo.contoNombre ? ' · Contó: <b>' + esc(ultimo.contoNombre) + '</b>' : '') + '</div></div>';
   if (faltan.length && !terminado) {
     h += '<h3>Lotes de este artículo que faltan cargar</h3><p class="sub">Si encontrás el lote, cargalo. Si no hay, marcá "No hay" y seguís.</p>' +
       faltan.map(function (l) {
@@ -669,13 +784,14 @@ function pantallaGuardado(a, ultimo) {
   }
   if (!terminado) {
     h += '<h3>¿Hay más posiciones de este artículo?</h3>' +
-      '<div class="fila"><button class="grande sec crece" data-act="otraPosicion">Sí, cargar otra</button>' +
-      '<button class="grande sec crece" data-act="terminarArt">No, terminé</button></div>';
+      '<button class="grande sec" data-act="otraPosicion">Sí, cargar otra</button>' +
+      '<button class="grande sec" data-act="terminarArt">No hay más posiciones</button>' +
+      '<p class="sub">Elegí una opción para seguir.</p>';
   } else {
-    h += '<div class="msg info">Artículo terminado. La app lo evalúa en cuanto se envíen sus marbetes.</div>';
+    h += '<div class="msg info">Artículo cerrado. La app lo evalúa en cuanto se envíen sus marbetes.</div>' +
+      '<h3>¿Desea continuar?</h3><div class="fila"><button class="grande ok crece" data-act="escanear">Escanear el siguiente</button>' +
+      '<button class="grande sec crece" data-act="volverLista">Volver a la lista</button></div>';
   }
-  h += '<h3>¿Desea continuar?</h3><div class="fila"><button class="grande ok crece" data-act="escanear">Escanear el siguiente</button>' +
-    '<button class="grande sec crece" data-act="volverLista">Volver a la lista</button></div>';
   $('vista').innerHTML = h;
   window.scrollTo(0, 0);
 }
@@ -683,20 +799,22 @@ ACC.cargarLote = function (l) { pantallaCarga(S.art, { lote: l }); };
 ACC.otraPosicion = function () { pantallaCarga(S.art, {}); };
 ACC.noHayLote = function (l) {
   var a = S.art;
-  var numero = registrarLocal(a, l, '0', 'No hay stock de este lote', 'NO_HAY');
+  var numero = registrarLocal(a, l, '0', 'No hay stock de este lote', 'NO_HAY', S.ultimoInfo && S.ultimoInfo.conto ? { conto: S.ultimoInfo.conto } : null);
   aviso('Lote ' + esc(l) + ' registrado en 0 (marbete ' + esc(numero) + ').', 'info', 4000);
-  pantallaGuardado(a, { numero: numero, lote: l, cantidad: 0 });
+  pantallaGuardado(a, { numero: numero, lote: l, cantidad: 0, conto: S.ultimoInfo && S.ultimoInfo.conto, contoNombre: S.ultimoInfo && S.ultimoInfo.contoNombre });
 };
 ACC.terminarArt = function () {
   var a = S.art;
   var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
   if (faltan.length && !confirm('Quedan ' + faltan.length + ' lote(s) sin cargar (' + faltan.join(', ') + '). Si terminás, se toman como no encontrados. ¿Terminar el artículo?')) return;
   encolar({ accion: 'cerrar', clave: a.k, numero: 'cerrar-' + a.k + '-' + Date.now() });
+  limpiarPendiente();
   pantallaGuardado(a, S.ultimoInfo);
 };
 ACC.cerrarArt = function (k) {
   if (!confirm('¿Confirmás que no hay más posiciones de este artículo en ' + S.almacen + '?')) return;
   encolar({ accion: 'cerrar', clave: k, numero: 'cerrar-' + k + '-' + Date.now() });
+  if (S.pendiente && S.pendiente.clave === k) limpiarPendiente();
   aviso('Listo: el artículo se evalúa en cuanto se envíen sus marbetes.', 'info', 6000);
   pantallaLista();
 };
@@ -709,6 +827,19 @@ function pantallaUrgente() {
   api('urgente', S.token).then(function (r) {
     S.urg = r;
     var h = '<h2>Urgente</h2>';
+    if (r.rechazados && r.rechazados.length) {
+      h += '<h3>Rechazados por gerencia (' + r.rechazados.length + ')</h3><p class="sub">Pedí un reconteo o armá un informe para que el gerente vuelva a decidir.</p>' +
+        r.rechazados.map(function (x, i) {
+          return '<div class="item RECHAZADO"><div class="t">' + esc(x.almacen) + ' · ' + esc(x.material) + ' · ' + esc(x.descripcion) + '</div>' +
+            '<div class="s">SAP ' + n(x.cantidadSap) + ' ' + esc(x.umb) + ' · ' + textoConteos(x.conteos) + '</div>' +
+            '<div class="s">Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) +
+            (tiene('montos') ? ' · ' + pesos(x.diferenciaValor) : '') + '</b></div>' +
+            '<div class="s negativo">Rechazo: ' + esc(x.rechazo) + '</div>' +
+            (x.justificacion ? '<div class="s">Justificación anterior: ' + esc(x.justificacion) + '</div>' : '') +
+            '<div class="fila" style="margin-top:8px"><button class="chico" data-act="pedirReconteo" data-arg="' + i + '">Pedir reconteo</button>' +
+            '<button class="chico sec" data-act="informe" data-arg="' + i + '">Hacer informe</button></div></div>';
+        }).join('');
+    }
     if (r.duplicados && r.duplicados.length) {
       h += '<h3>Posibles dobles conteos (' + r.duplicados.length + ')</h3><p class="sub">El mismo lote cargado dos veces en pocos minutos. Si es otra posición, confirmalo; si se contó dos veces, anulá el marbete.</p>' +
         r.duplicados.map(function (d) {
@@ -727,8 +858,10 @@ function pantallaUrgente() {
     }).join('') : '<p class="sub">Nada para justificar.</p>';
     h += '<h3>Para recontar con otra persona (' + r.recontar.length + ')</h3>';
     h += r.recontar.length ? r.recontar.map(function (x) {
-      return '<div class="item RECONTAR"><div class="t">' + x.almacen + ' · ' + esc(x.material) + ' · ' + esc(x.descripcion) + ' <span class="chip ' + x.clase + '">' + x.clase + '</span></div>' +
-        '<div class="s">Primer conteo: ' + x.marbetes.map(function (m) { return esc(m.numero) + ' (' + (m.lote ? esc(m.lote) + ', ' : '') + n(m.cantidad) + ', ' + esc(m.nombre) + ')'; }).join(' · ') + '</div>' +
+      return '<div class="item RECONTAR"><div class="t">' + x.almacen + ' · ' + esc(x.material) + ' · ' + esc(x.descripcion) + ' <span class="chip ' + x.clase + '">' + x.clase + '</span>' +
+        (x.reabierto ? '<span class="chip st-RECHAZADO">Rechazado · ' + x.ronda + 'º conteo</span>' : '') + '</div>' +
+        '<div class="s">' + (x.reabierto ? 'Conteos anteriores: ' + textoConteos(x.conteos) :
+          'Conteo anterior: ' + x.marbetes.map(function (m) { return esc(m.numero) + ' (' + (m.lote ? esc(m.lote) + ', ' : '') + n(m.cantidad) + ', ' + esc(m.nombre) + ')'; }).join(' · ')) + '</div>' +
         '<div class="fila" style="margin-top:8px"><button class="chico" data-act="contarArt" data-arg="' + esc(x.clave) + '">Recontar ahora</button>' +
         '<button class="chico sec" data-act="cerrarUrg" data-arg="' + esc(x.clave) + '">No se encontró (cerrar en 0)</button></div></div>';
     }).join('') : '<p class="sub">Nada para recontar.</p>';
@@ -788,6 +921,38 @@ ACC.justificar = function (i) {
     '<label for="detalle">Qué pasó y qué se va a corregir</label><textarea id="detalle" rows="4"></textarea>' +
     '<label for="fotoJ">Foto de evidencia (opcional)</label><input type="file" accept="image/*" capture="environment" id="fotoJ">' +
     '<button class="grande" data-act="enviarJust">Guardar justificación</button>';
+};
+function textoConteos(c) {
+  return (c || []).map(function (y) { return y.ronda + 'º conteo ' + n(y.cantidad) + (y.nombres && y.nombres.length ? ' (' + esc(y.nombres.join(', ')) + ')' : ''); }).join(' · ');
+}
+ACC.pedirReconteo = function (i) {
+  var x = S.urg.rechazados[Number(i)];
+  var com = prompt('Se vuelve a contar ' + x.material + ' (' + x.almacen + '). Lo recuenta un líder, jefe o analista que no haya contado antes.\n\nIndicación para quien recuenta (opcional):', '');
+  if (com === null) return;
+  api('reabrir', S.token, x.clave, com).then(function (r) { aviso('Listo: ' + esc(x.material) + ' pasa a ' + r.ronda + 'º conteo. Aparece primero en "Para recontar".', 'ok', 7000); pantallaUrgente(); }).catch(error);
+};
+ACC.informe = function (i) {
+  var x = S.urg.rechazados[Number(i)]; S.just = x;
+  $('vista').innerHTML =
+    '<div class="fila"><button class="sec chico" data-act="ir" data-arg="urgente">‹ Volver</button><h2 class="crece" style="margin:0">Informe para el gerente</h2></div>' +
+    '<div class="tarjeta"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + '<div class="sub">' + esc(x.almacen) + (x.estado !== 'Libre' ? ' · ' + esc(stockTexto(x.estado)) : '') + '</div>' +
+    '<table style="margin-top:8px"><tr><td>Cantidad SAP</td><td class="n">' + n(x.cantidadSap) + ' ' + esc(x.umb) + '</td></tr>' +
+    (x.conteos || []).map(function (y) { return '<tr><td>' + y.ronda + 'º conteo' + (y.nombres.length ? ' · ' + esc(y.nombres.join(', ')) : '') + '</td><td class="n">' + n(y.cantidad) + ' ' + esc(x.umb) + '</td></tr>'; }).join('') +
+    '<tr><td>Diferencia</td><td class="n"><b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + (tiene('montos') ? ' · ' + pesos(x.diferenciaValor) : '') + '</b></td></tr></table>' +
+    '<div class="msg mal">Rechazo: ' + esc(x.rechazo) + '</div>' + (x.justificacion ? '<div class="sub">Justificación anterior: ' + esc(x.justificacion) + '</div>' : '') + '</div>' +
+    '<p class="sub">El informe se arma solo con SAP y los conteos de cada ronda. Completá lo que encontraste.</p>' +
+    '<label for="motivo">Motivo</label><select id="motivo"><option value="">Elegí…</option>' + S.motivos.map(function (m) { return '<option value="' + esc(m.codigo) + '">' + esc(m.codigo + ' · ' + m.texto) + '</option>'; }).join('') + '</select>' +
+    '<label for="movs">Movimientos en SAP desde el conteo (ej: 261 por -40 UN el 07/12, o "ninguno")</label><input id="movs">' +
+    '<label for="detalle">Conclusión</label><textarea id="detalle" rows="4"></textarea>' +
+    '<label for="fotoJ">Foto de evidencia (opcional)</label><input type="file" accept="image/*" capture="environment" id="fotoJ">' +
+    '<label for="enlaceJ">O enlace a un documento (opcional)</label><input id="enlaceJ" placeholder="https://…">' +
+    '<button class="grande" data-act="enviarInforme">Enviar informe al gerente</button>';
+};
+ACC.enviarInforme = function () {
+  comprimir($('fotoJ').files[0]).then(function (foto) {
+    return api('justificar', S.token, { clave: S.just.clave, motivo: $('motivo').value, detalle: $('detalle').value, foto: foto,
+      enlace: $('enlaceJ').value, informe: { movimientos: $('movs').value.trim() } });
+  }).then(function () { aviso('Informe enviado. El gerente lo ve primero en Aprobar.', 'ok'); ir('urgente'); }).catch(error);
 };
 function comprimir(file) {
   return new Promise(function (ok) {
@@ -930,19 +1095,80 @@ function pantallaAvance() {
   api('avance', S.token).then(dibujarAvance).catch(error);
   S.timer = setInterval(function () { llamar('avance', S.token).then(dibujarAvance).catch(function () {}); }, 60000);
 }
+var GRUPOS_PESOS = [
+  ['AJUSTADO', 'Ajustado en SAP', '--s-aprobado'], ['APROBADO', 'Aprobado, falta ajustar', '--s-ok'], ['APROBACION', 'En aprobación', '--s-aprob'],
+  ['RECHAZADO', 'Rechazado', '--falta'], ['REVISAR', 'Por recontar o justificar', '--s-recontar']
+];
+var GRUPO_TEXTO = {}; GRUPOS_PESOS.forEach(function (g) { GRUPO_TEXTO[g[0]] = g[1]; });
+/* Paneles desplegables: recuerdan si estaban abiertos aunque la pantalla se actualice sola. */
+S.abiertos = {};
+document.addEventListener('toggle', function (e) { if (e.target.id) S.abiertos[e.target.id] = e.target.open; }, true);
+function panel(id, titulo, cuerpo, abierto) {
+  var ab = id in S.abiertos ? S.abiertos[id] : abierto;
+  return '<details class="panel" id="' + id + '"' + (ab ? ' open' : '') + '><summary>' + titulo + '</summary><div class="panelc">' + cuerpo + '</div></details>';
+}
+function kpiAct(v, l, act, arg) { return '<div class="kpi click" data-act="' + act + '" data-arg="' + esc(arg) + '"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>'; }
+/** Diferencia absoluta en pesos por grupo, total y por almacén, a partir de los artículos con diferencia. */
+function pesosPorGrupo(items) {
+  var tot = {}, alm = {};
+  items.forEach(function (x) {
+    var v = Math.abs(x.dv);
+    tot[x.g] = (tot[x.g] || 0) + v;
+    var a = alm[x.a] = alm[x.a] || { total: 0 };
+    a[x.g] = (a[x.g] || 0) + v; a.total += v;
+  });
+  return { tot: tot, alm: alm };
+}
+/** Barras apiladas en pesos por almacén: dónde está cada peso de diferencia en el camino al ajuste. */
+function graficoPesos(alm) {
+  var lista = Object.keys(alm).sort().filter(function (a) { return alm[a].total > 0; });
+  var W = 640, filaH = 26, izq = 56, der = 70, top = 4, H = top + lista.length * filaH + 4, ancho = W - izq - der;
+  var max = Math.max.apply(null, lista.map(function (a) { return alm[a].total; }).concat([1]));
+  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Diferencias en pesos por almacén">';
+  lista.forEach(function (a, i) {
+    var y = top + i * filaH, x = izq, t = alm[a];
+    svg += '<text x="' + (izq - 8) + '" y="' + (y + 15) + '" text-anchor="end" font-size="12" fill="#1d2939">' + esc(a) + '</text>';
+    GRUPOS_PESOS.forEach(function (g) {
+      var v = t[g[0]]; if (!v) return;
+      var w = Math.max(v / max * ancho - 1, 1);
+      svg += '<rect x="' + x + '" y="' + (y + 3) + '" width="' + w + '" height="16" fill="' + color(g[2]) + '" style="cursor:pointer" data-act="verGrupo" data-arg="' + g[0] + '|' + esc(a) + '" data-tip="<b>' + esc(a) + '</b><br>' + g[1] + ': ' + pesos(v) + ' (' + pct(v / t.total) + ')<br><i>Tocá para ver los artículos</i>"/>';
+      x += v / max * ancho;
+    });
+    svg += '<text x="' + (x + 6) + '" y="' + (y + 15) + '" font-size="12" fill="#5d6b82">' + pesosCorto(t.total) + '</text>';
+  });
+  return svg + '</svg>';
+}
 function dibujarAvance(d) {
   if (!$('dash')) return;
   S.avance = d;
   var t = d.totales, e = agruparEstados(d.estados);
   var h = '<div class="fila"><h2 class="crece" style="margin:0">Avance del inventario</h2><span class="sub">' + d.actualizado + ' · <a href="#" data-act="ir" data-arg="avance">actualizar</a></span></div>';
-  h += '<div class="kpis" style="margin-top:10px">' +
+  if (d.grupos) {
+    var gp = pesosPorGrupo(d.items), totDif = GRUPOS_PESOS.reduce(function (s, g) { return s + (gp.tot[g[0]] || 0); }, 0);
+    var vsTotal = Object.keys(d.grupos).reduce(function (s, k) { return s + d.grupos[k].vs; }, 0);
+    var contadosN = Object.keys(d.grupos).reduce(function (s, k) { return s + (k === 'PENDIENTE' ? 0 : d.grupos[k].n); }, 0);
+    var aj = gp.tot.AJUSTADO || 0;
+    var cuerpo = '<div class="kpis">' +
+      kpi(pct(vsTotal ? 1 - d.grupos.PENDIENTE.vs / vsTotal : 0), 'Valor SAP con conteo (' + pesosCorto(vsTotal - d.grupos.PENDIENTE.vs) + ' de ' + pesosCorto(vsTotal) + ')') +
+      kpiAct(pct(totDif ? aj / totDif : 0), 'Ajustado en SAP: ' + pesosCorto(aj) + ' de ' + pesosCorto(totDif) + ' con diferencia', 'verGrupo', 'AJUSTADO') +
+      GRUPOS_PESOS.slice(1).map(function (g) { return kpiAct(pesosCorto(gp.tot[g[0]] || 0), g[1] + ' · ' + d.grupos[g[0]].n + ' art.', 'verGrupo', g[0]); }).join('') +
+      kpi(pct(contadosN ? d.grupos.OK.n / contadosN : 0), 'IRA: contados sin diferencia (' + d.grupos.OK.n + ' de ' + contadosN + ')') + '</div>' +
+      '<div class="barra" style="height:14px;margin-top:12px;display:flex">' + GRUPOS_PESOS.map(function (g) {
+        var v = gp.tot[g[0]] || 0; return v ? '<div style="width:' + (v / totDif * 100) + '%;background:' + color(g[2]) + '" data-tip="' + g[1] + ': ' + pesos(v) + ' (' + pct(v / totDif) + ')"></div>' : '';
+      }).join('') + '</div>' + leyenda(GRUPOS_PESOS) +
+      '<p class="sub">Valor absoluto de las diferencias. Tocá un indicador o una barra para ver por almacén y por artículo.</p>' +
+      '<div class="grafico">' + graficoPesos(gp.alm) + '</div>';
+    h += panel('pPesos', 'Camino al ajuste en pesos', cuerpo, true);
+  }
+  var cuerpoAv = '<div class="kpis">' +
     kpi(pct(t.articulos ? t.contados / t.articulos : 0), t.contados + ' de ' + t.articulos + ' artículos con conteo') +
     kpi(pct(t.aTotal ? t.aContados / t.aTotal : 0), 'Artículos A con conteo (' + t.aContados + ' de ' + t.aTotal + ')') +
     kpi(e.OK, 'Artículos OK') + kpi(e.RECONTAR, 'Para recontar') + kpi(e.JUSTIFICAR, 'Para justificar') +
     kpi(e.REVISION + ' / ' + e.APROBADO, 'En aprobación / aprobados') +
     (d.montos ? kpi(pesosCorto(t.valorSap), 'Valor SAP del alcance') + kpi(pesosCorto(d.diferenciaNeta), 'Diferencia neta') + kpi(pesosCorto(d.diferenciaAbs), 'Diferencia absoluta') : '') + '</div>';
-  h += '<h3>Estado de los artículos por almacén</h3><div class="grafico">' + leyenda(SERIES) + graficoEstados(d.almacenes) + '</div>';
-  h += '<h3>Detalle por almacén</h3><div class="tabla"><table><thead><tr><th>Almacén</th><th class="n">Artículos</th><th class="n">Con conteo</th><th class="n">Por contar</th><th class="n">Recontar</th><th class="n">Justificar</th>' +
+  h += panel('pAvance', 'Avance del conteo', cuerpoAv, !d.grupos);
+  var cuerpoAlm = '<div class="grafico">' + leyenda(SERIES) + graficoEstados(d.almacenes) + '</div>' +
+    '<div class="tabla" style="margin-top:10px"><table><thead><tr><th>Almacén</th><th class="n">Artículos</th><th class="n">Con conteo</th><th class="n">Por contar</th><th class="n">Recontar</th><th class="n">Justificar</th>' +
     (d.montos ? '<th class="n">Valor SAP</th><th class="n">Valor contado</th><th class="n">Dif. neta</th><th class="n">Dif. absoluta</th>' : '') + '</tr></thead><tbody>' +
     d.almacenes.map(function (a) {
       var es = agruparEstados(a.estados);
@@ -950,16 +1176,63 @@ function dibujarAvance(d) {
         '<td class="n">' + a.articulos + '</td><td class="n">' + a.contados + ' (' + pct(a.contados / (a.articulos || 1)) + ')</td><td class="n">' + es.PENDIENTE + '</td><td class="n">' + es.RECONTAR + '</td><td class="n">' + es.JUSTIFICAR + '</td>' +
         (d.montos ? '<td class="n">' + pesosCorto(a.valorSap) + '</td><td class="n">' + pesosCorto(a.valorContado) + '</td><td class="n ' + (a.difNeta < 0 ? 'negativo' : '') + '">' + pesosCorto(a.difNeta) + '</td><td class="n">' + pesosCorto(a.difAbs) + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>' + (tiene('detalle') ? '<p class="sub">Tocá un almacén para ver sus artículos, diferencias y justificaciones.</p>' : '');
-  if (d.pareto.length) {
-    h += '<h3>Mayores diferencias' + (d.montos ? ' (Pareto por monto)' : '') + '</h3>' + (tiene('detalle') ? '<p class="sub">Tocá un artículo para ver por qué tiene diferencia y la justificación del líder.</p>' : '') +
-      '<div class="grafico">' + leyenda([[0, 'Faltante', '--falta'], [0, 'Sobrante', '--sobra']]) + graficoPareto(d.pareto, d.montos) + '</div>';
+  h += panel('pAlm', 'Estado por almacén', cuerpoAlm, !d.grupos);
+  if (d.montos && d.items.length) {
+    h += panel('pPareto', 'Mayores diferencias (Pareto por monto)', '<div id="paretoCont"></div>', true);
+  } else if (d.pareto.length) {
+    h += panel('pPareto', 'Mayores diferencias', (tiene('detalle') ? '<p class="sub">Tocá un artículo para ver por qué tiene diferencia y la justificación del líder.</p>' : '') +
+      '<div class="grafico">' + leyenda([[0, 'Faltante', '--falta'], [0, 'Sobrante', '--sobra']]) + graficoPareto(d.pareto, false) + '</div>', true);
   }
   if (d.motivos.length) {
-    h += '<h3>Principales causas de diferencia (Pareto' + (d.montos ? ' por monto' : ' por artículos') + ')</h3><p class="sub">Según las justificaciones de los líderes. Tocá una causa para ver sus artículos.</p>' +
-      '<div class="grafico">' + graficoCausas(d.motivos, d.montos) + '</div>';
+    h += panel('pCausas', 'Principales causas de diferencia (Pareto' + (d.montos ? ' por monto' : ' por artículos') + ')', '<p class="sub">Según las justificaciones. Tocá una causa para ver sus artículos.</p>' +
+      '<div class="grafico">' + graficoCausas(d.motivos, d.montos) + '</div>', false);
   }
   $('dash').innerHTML = h;
+  if ($('paretoCont')) dibujarPareto();
 }
+/** Pareto por monto armado en el celular: se filtra por almacén y por faltante/sobrante, y dice cuántos artículos explican el 80%. */
+S.par = { alm: '', tipo: '', top: 15 };
+function dibujarPareto() {
+  var d = S.avance, f = S.par;
+  var l = d.items.filter(function (x) { return x.dv && (!f.alm || x.a === f.alm) && (!f.tipo || (f.tipo === 'F' ? x.dv < 0 : x.dv > 0)); });
+  var tot = l.reduce(function (s, x) { return s + Math.abs(x.dv); }, 0), ac = 0, n80 = 0;
+  var lista = l.map(function (x) {
+    ac += Math.abs(x.dv); if (ac - Math.abs(x.dv) < tot * 0.8) n80++;
+    return { clave: x.k, almacen: x.a, material: x.m, descripcion: x.d, umb: x.u, diferencia: x.df, valor: x.dv, pctAcumulado: tot ? ac / tot : 0, estado: GRUPO_TEXTO[x.g] || x.g };
+  });
+  var alms = Array.from(new Set(d.items.map(function (x) { return x.a; }))).sort();
+  $('paretoCont').innerHTML = '<div class="fila envolver" style="margin-bottom:8px"><select id="parAlm" style="width:auto"><option value="">Todos los almacenes</option>' +
+    alms.map(function (a) { return '<option' + (a === f.alm ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select>' +
+    '<select id="parTipo" style="width:auto"><option value="">Faltantes y sobrantes</option><option value="F"' + (f.tipo === 'F' ? ' selected' : '') + '>Solo faltantes</option><option value="S"' + (f.tipo === 'S' ? ' selected' : '') + '>Solo sobrantes</option></select></div>' +
+    '<p class="sub"><b>' + n80 + ' de ' + l.length + '</b> artículos explican el 80% de ' + pesos(tot) + ' de diferencia. Tocá un artículo para ver el detalle.</p>' +
+    (lista.length ? '<div class="grafico">' + leyenda([[0, 'Faltante', '--falta'], [0, 'Sobrante', '--sobra']]) + graficoPareto(lista.slice(0, f.top), true) + '</div>' +
+      (lista.length > f.top ? '<button class="chico sec" style="margin-top:8px" data-act="paretoMas">Ver ' + Math.min(15, lista.length - f.top) + ' más</button>' : '') : '<p class="sub">Sin diferencias.</p>');
+  $('parAlm').addEventListener('change', function () { f.alm = this.value; f.top = 15; dibujarPareto(); });
+  $('parTipo').addEventListener('change', function () { f.tipo = this.value; f.top = 15; dibujarPareto(); });
+}
+ACC.paretoMas = function () { S.par.top += 15; dibujarPareto(); };
+/** Indicador en pesos → por almacén → artículos. arg: GRUPO o GRUPO|ALMACÉN. */
+ACC.verGrupo = function (arg) {
+  var p = String(arg).split('|'), g = p[0], alm = p[1], d = S.avance;
+  var l = d.items.filter(function (x) { return x.g === g && (!alm || x.a === alm); });
+  var h = '<h2 style="margin-top:0;padding-right:80px">' + esc(GRUPO_TEXTO[g] || g) + (alm ? ' · ' + esc(alm) : '') + '</h2>';
+  if (!alm) {
+    var por = {};
+    l.forEach(function (x) { var a = por[x.a] = por[x.a] || { n: 0, v: 0, neto: 0 }; a.n++; a.v += Math.abs(x.dv); a.neto += x.dv; });
+    var tot = l.reduce(function (s, x) { return s + Math.abs(x.dv); }, 0);
+    h += '<p class="sub">' + l.length + ' artículos · ' + pesos(tot) + ' en valor absoluto. Tocá un almacén.</p><div class="tabla"><table><tr><th>Almacén</th><th class="n">Artículos</th><th class="n">Dif. absoluta</th><th class="n">Dif. neta</th><th class="n">% del grupo</th></tr>' +
+      Object.keys(por).sort(function (a, b) { return por[b].v - por[a].v; }).map(function (a) {
+        return '<tr class="click" data-act="verGrupo" data-arg="' + g + '|' + esc(a) + '"><td><b>' + esc(a) + '</b></td><td class="n">' + por[a].n + '</td><td class="n">' + pesos(por[a].v) + '</td><td class="n ' + (por[a].neto < 0 ? 'negativo' : '') + '">' + pesos(por[a].neto) + '</td><td class="n">' + pct(tot ? por[a].v / tot : 0) + '</td></tr>';
+      }).join('') + '</table></div>';
+  } else {
+    h += '<p class="sub"><a href="#" data-act="verGrupo" data-arg="' + g + '">‹ todos los almacenes</a> · ' + l.length + ' artículos. Tocá uno para ver el detalle.</p>' +
+      l.map(function (x) {
+        return '<div class="item" data-act="verArt" data-arg="' + esc(x.k) + '"><div class="t">' + esc(x.m) + ' · ' + esc(x.d) + '</div>' +
+          '<div class="s">Diferencia <b class="' + (x.df < 0 ? 'negativo' : 'positivo') + '">' + n(x.df) + ' ' + esc(x.u) + ' · ' + pesos(x.dv) + '</b></div></div>';
+      }).join('');
+  }
+  abrirModal(h);
+};
 ACC.detalle = function (alm) {
   if (S.timer) { clearInterval(S.timer); S.timer = null; }
   api('detalle', S.token, alm).then(function (l) { S.det = { almacen: alm, lista: l, filtro: 'dif' }; dibujarDetalle(); }).catch(error);
@@ -986,58 +1259,315 @@ function dibujarDetalle() {
 }
 
 /* =========================================================================
-   Aprobaciones: el jefe pre-aprueba y el gerente aprueba
+   Aprobaciones: solo el gerente aprueba o rechaza
    ========================================================================= */
 function pantallaAprobar() {
   S.vistaLista = false;
   api('aprobaciones', S.token).then(function (r) {
     S.aprob = r;
-    var jefe = r.rol === 'JEFE';
     var almacenes = Array.from(new Set(r.lista.map(function (x) { return x.almacen; }))).sort();
-    var h = '<h2>' + (jefe ? 'Pre-aprobar diferencias' : 'Aprobar diferencias') + '</h2>';
+    var h = '<h2>Aprobar diferencias</h2>';
     if (!r.habilitadas) h += '<div class="msg aviso">Las aprobaciones se habilitan cuando termine el conteo. Mientras tanto podés revisar.</div>';
+    if (r.resumen && r.resumen.length) h += panel('pResAprob', 'Resumen por almacén', resumenAprob(r.resumen), true);
     h += '<div class="fila"><select id="fAlm" class="crece"><option value="">Todos los almacenes</option>' + almacenes.map(function (a) { return '<option>' + a + '</option>'; }).join('') + '</select>' +
-      '<select id="fEst" class="crece"><option value="pend">' + (jefe ? 'Para pre-aprobar' : 'Para aprobar') + '</option><option value="PREAPROBADO">Pre-aprobados</option><option value="APROBADO">Aprobados</option><option value="RECHAZADO">Rechazados</option><option value="">Todos</option></select></div>' +
+      '<select id="fEst" class="crece"><option value="pend">Para aprobar</option><option value="informe">Informes del analista</option><option value="APROBADO">Aprobados</option><option value="RECHAZADO">Rechazados</option><option value="">Todos</option></select></div>' +
       '<div id="listaAprob"></div>';
     if (r.habilitadas) {
-      h += '<div class="tarjeta"><label for="comAprob">Comentario (obligatorio para rechazar)</label><input id="comAprob">' +
-        '<div class="fila" style="margin-top:10px">' + (jefe ? '<button class="ok crece" data-act="decidir" data-arg="PREAPROBADO">Pre-aprobar seleccionados</button>' : '<button class="ok crece" data-act="decidir" data-arg="APROBADO">Aprobar seleccionados</button>') +
-        '<button class="peligro crece" data-act="decidir" data-arg="RECHAZADO">Rechazar seleccionados</button></div></div>';
+      h += '<div class="tarjeta barraAcc"><label for="comAprob" style="margin-top:0">Comentario (obligatorio para rechazar)</label><input id="comAprob">' +
+        '<div class="fila" style="margin-top:10px"><button class="ok crece" id="btnAprobar" data-act="decidir" data-arg="APROBADO">Aprobar seleccionados</button>' +
+        '<button class="peligro crece" id="btnRechazar" data-act="decidir" data-arg="RECHAZADO">Rechazar seleccionados</button></div></div>';
     }
     $('vista').innerHTML = h;
     $('fAlm').addEventListener('change', listarAprob); $('fEst').addEventListener('change', listarAprob);
+    $('listaAprob').addEventListener('change', botonesAprob);
     listarAprob();
   }).catch(error);
 }
+/** Por almacén: cuánto de la diferencia (en valor absoluto) ya está aprobado, cuánto falta decidir y cuánto todavía no llegó. */
+function resumenAprob(res) {
+  var T = { almacen: 'Total', aprobar: 0, aprobado: 0, ajustado: 0, rechazado: 0, noLlego: 0, nAprobar: 0, nAprobado: 0, nRechazado: 0, nNoLlego: 0 };
+  res.forEach(function (a) { Object.keys(T).forEach(function (k) { if (k !== 'almacen') T[k] += a[k]; }); });
+  var fila = function (a, tot) {
+    var total = a.aprobar + a.aprobado + a.rechazado + a.noLlego || 1;
+    var seg = [[a.aprobado, '--s-ok', 'Aprobado'], [a.aprobar, '--s-aprob', 'Para aprobar'], [a.rechazado, '--falta', 'Rechazado'], [a.noLlego, '--s-pend', 'Todavía no llegó']];
+    return '<tr' + (tot ? ' style="font-weight:bold"' : ' class="click" data-act="filtroAprob" data-arg="' + esc(a.almacen) + '"') + '><td>' + esc(a.almacen) + '</td>' +
+      '<td class="n">' + pesosCorto(a.aprobar) + '<br><span class="sub">' + a.nAprobar + ' art.</span></td>' +
+      '<td class="n">' + pesosCorto(a.aprobado) + '<br><span class="sub">' + a.nAprobado + ' art.' + (a.ajustado ? ' · ajust. ' + pesosCorto(a.ajustado) : '') + '</span></td>' +
+      '<td class="n">' + pesosCorto(a.rechazado) + '<br><span class="sub">' + a.nRechazado + ' art.</span></td>' +
+      '<td class="n">' + pesosCorto(a.noLlego) + '<br><span class="sub">' + a.nNoLlego + ' art.</span></td>' +
+      '<td style="min-width:120px"><b>' + pct(a.aprobado / total) + '</b><div class="barra multi" style="margin-top:4px">' + seg.map(function (z) {
+        return z[0] ? '<div style="width:' + (z[0] / total * 100) + '%;background:' + color(z[1]) + '" data-tip="' + z[2] + ': ' + pesos(z[0]) + '"></div>' : '';
+      }).join('') + '</div></td></tr>';
+  };
+  return '<p class="sub" style="margin-top:0">Diferencias en valor absoluto. "Todavía no llegó" = falta recontar o justificar. Tocá un almacén para filtrar.</p>' +
+    '<div class="tabla"><table><tr><th>Almacén</th><th class="n">Para aprobar</th><th class="n">Aprobado</th><th class="n">Rechazado</th><th class="n">No llegó</th><th>% aprobado</th></tr>' +
+    res.map(function (a) { return fila(a); }).join('') + (res.length > 1 ? fila(T, true) : '') + '</table></div>' +
+    leyenda([[0, 'Aprobado', '--s-ok'], [0, 'Para aprobar', '--s-aprob'], [0, 'Rechazado', '--falta'], [0, 'Todavía no llegó', '--s-pend']]);
+}
+ACC.filtroAprob = function (a) { $('fAlm').value = a; $('fEst').value = 'pend'; listarAprob(); $('fAlm').scrollIntoView({ behavior: 'smooth' }); };
 function listarAprob() {
-  var fa = $('fAlm').value, fe = $('fEst').value, jefe = S.aprob.rol === 'JEFE';
+  var fa = $('fAlm').value, fe = $('fEst').value;
   var l = S.aprob.lista.filter(function (x) {
     if (fa && x.almacen !== fa) return false;
-    if (fe === 'pend') return jefe ? x.estado === 'JUSTIFICADO' : (x.estado === 'JUSTIFICADO' || x.estado === 'PREAPROBADO');
+    if (fe === 'pend') return x.estado === 'JUSTIFICADO' || x.estado === 'PREAPROBADO';
+    if (fe === 'informe') return x.informe;
     return !fe || x.estado === fe;
   });
   var total = l.reduce(function (s, x) { return s + x.diferenciaValor; }, 0);
   $('listaAprob').innerHTML = '<p class="sub">' + l.length + ' artículos · diferencia neta ' + pesos(total) +
     ' · <a href="#" data-act="marcar" data-arg="1">marcar todos</a> · <a href="#" data-act="marcar" data-arg="0">ninguno</a></p>' +
     l.map(function (x) {
-      return '<div class="tarjeta"><label class="fila" style="align-items:flex-start;margin:0;color:inherit;font-size:inherit"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" style="width:24px;height:24px;flex:none">' +
+      var aj = x.estado === 'APROBADO' ? (x.ajuste === 'AJUSTADO' ? '<span class="chip aj">Ajustado en SAP</span>' : '<span class="chip">Falta ajustar en SAP</span>') : '';
+      return '<div class="tarjeta"><label class="fila" style="align-items:flex-start;margin:0;color:inherit;font-size:inherit"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" data-v="' + x.diferenciaValor + '" style="width:24px;height:24px;flex:none">' +
         '<div class="crece"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + ' <span class="chip st-' + cls(x.estado) + '">' + (ESTADO_TEXTO[x.estado] || x.estado) + '</span>' +
-        '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(x.estadoStock)) : '') + ' · SAP ' + n(x.cantidadSap) + ' · Contado ' + n(x.cantidadFisica) + ' ' + esc(x.umb) + '</div>' +
+        (x.informe ? '<span class="chip inf">Informe del analista</span>' : '') + aj +
+        '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(x.estadoStock)) : '') + ' · SAP ' + n(x.cantidadSap) + ' ' + esc(x.umb) + '</div>' +
+        '<div class="sub">' + textoConteos(x.conteos) + '</div>' +
         '<div style="margin-top:4px">Diferencia <b class="' + (x.diferencia < 0 ? 'negativo' : 'positivo') + '">' + n(x.diferencia) + ' ' + esc(x.umb) + ' · ' + pesos(x.diferenciaValor) + '</b></div>' +
         '<div style="margin-top:6px"><b>' + esc(x.motivo) + '</b>: ' + esc(x.detalle) + '</div>' +
-        '<div class="sub">Justificó ' + esc(x.lider) + (x.evidencia ? ' · <a href="' + esc(x.evidencia) + '" target="_blank" rel="noopener">ver foto</a>' : '') + '</div>' +
+        '<div class="sub">Justificó ' + esc(x.lider) + (x.evidencia ? ' · <a href="' + esc(x.evidencia) + '" target="_blank" rel="noopener">ver evidencia</a>' : '') +
+        (tiene('detalle') ? ' · <a href="#" data-act="verArt" data-arg="' + esc(x.clave) + '">ver detalle</a>' : '') + '</div>' +
         (x.decisiones.length ? '<div class="sub">' + x.decisiones.map(esc).join('<br>') + '</div>' : '') + '</div></label></div>';
     }).join('');
+  botonesAprob();
 }
-ACC.marcar = function (v) { Array.prototype.forEach.call(document.querySelectorAll('.chkAprob'), function (c) { c.checked = v === '1'; }); };
+/** Los botones dicen cuántos artículos y cuánta plata se van a aprobar o rechazar. */
+function botonesAprob() {
+  if (!$('btnAprobar')) return;
+  var c = Array.prototype.filter.call(document.querySelectorAll('.chkAprob'), function (x) { return x.checked; });
+  var neto = c.reduce(function (s, x) { return s + Number(x.getAttribute('data-v')); }, 0);
+  $('btnAprobar').textContent = c.length ? 'Aprobar ' + c.length + ' · ' + pesos(neto) : 'Aprobar seleccionados';
+  $('btnRechazar').textContent = c.length ? 'Rechazar ' + c.length : 'Rechazar seleccionados';
+}
+ACC.marcar = function (v) { Array.prototype.forEach.call(document.querySelectorAll('.chkAprob'), function (c) { c.checked = v === '1'; }); botonesAprob(); };
 ACC.decidir = function (decision) {
-  var claves = Array.prototype.filter.call(document.querySelectorAll('.chkAprob'), function (c) { return c.checked; }).map(function (c) { return c.value; });
+  var c = Array.prototype.filter.call(document.querySelectorAll('.chkAprob'), function (x) { return x.checked; });
+  var claves = c.map(function (x) { return x.value; });
   if (!claves.length) { aviso('Marcá al menos un artículo.', 'aviso'); return; }
-  var txt = { PREAPROBADO: 'Pre-aprobar', APROBADO: 'Aprobar', RECHAZADO: 'Rechazar' }[decision];
-  if (!confirm(txt + ' ' + claves.length + ' artículos?')) return;
+  var neto = c.reduce(function (s, x) { return s + Number(x.getAttribute('data-v')); }, 0);
+  var txt = { APROBADO: 'Aprobar', RECHAZADO: 'Rechazar' }[decision];
+  if (decision === 'RECHAZADO' && !$('comAprob').value.trim()) { aviso('Para rechazar escribí un comentario.', 'aviso'); $('comAprob').focus(); return; }
+  if (!confirm(txt + ' ' + claves.length + ' artículos por ' + pesos(neto) + ' (neto)?' + (decision === 'APROBADO' ? '\n\nPasan a la hoja "Para SAP" para que el analista los ajuste.' : '\n\nVuelven al analista para recontar o hacer un informe.'))) return;
   api('aprobar', S.token, { claves: claves, decision: decision, comentario: $('comAprob').value })
-    .then(function (r) { aviso(r.registradas + ' registrados.', 'ok'); pantallaAprobar(); }).catch(error);
+    .then(function (r) { aviso(r.registradas + ' registrados.' + (r.lineasSap ? ' ' + r.lineasSap + ' líneas para el ajuste en SAP.' : ''), 'ok'); pantallaAprobar(); }).catch(error);
 };
+
+/* =========================================================================
+   Tabla de estado: cada artículo contado con sus conteos y diferencias
+   ========================================================================= */
+var EST_COLS = [['a', 'Alm.'], ['m', 'Material'], ['d', 'Descripción'], ['q', 'SAP', 1], ['c1', '1º conteo', 1], ['c2', '2º conteo', 1], ['c3', '3º conteo', 1],
+  ['s', 'Estado'], ['df', 'Dif. cant.', 1], ['dv', 'Dif. $', 1]];
+function pantallaEstado() {
+  S.vistaLista = false;
+  $('vista').innerHTML = '<p class="sub">Cargando…</p>';
+  api('estado', S.token).then(function (r) {
+    S.est = { filas: r.filas, alm: '', st: '', txt: '', orden: 'dv', desc: true, pag: 0 };
+    var alms = Array.from(new Set(r.filas.map(function (f) { return f.a; }))).sort();
+    var sts = Array.from(new Set(r.filas.map(function (f) { return f.s; })));
+    $('vista').innerHTML = '<div class="fila"><h2 class="crece" style="margin:0">Estado de los artículos</h2><span class="sub">' + r.actualizado + '</span></div>' +
+      '<div class="fila envolver" style="margin:10px 0"><select id="eAlm" style="width:auto"><option value="">Todos los almacenes</option>' + alms.map(function (a) { return '<option>' + esc(a) + '</option>'; }).join('') + '</select>' +
+      '<select id="eSt" style="width:auto"><option value="">Todos los estados</option><option value="DIF">Con diferencia</option>' + sts.map(function (x) { return '<option value="' + esc(x) + '">' + esc(ESTADO_TEXTO[x] || x) + '</option>'; }).join('') + '</select>' +
+      '<input id="eTxt" placeholder="Buscar material o descripción" style="width:auto;flex:1;min-width:180px">' +
+      '<button class="chico sec" data-act="excelEstado">Descargar Excel</button></div><div id="tablaEst"></div>';
+    $('eAlm').addEventListener('change', function () { S.est.alm = this.value; S.est.pag = 0; dibujarEstado(); });
+    $('eSt').addEventListener('change', function () { S.est.st = this.value; S.est.pag = 0; dibujarEstado(); });
+    $('eTxt').addEventListener('input', function () { S.est.txt = this.value.trim().toUpperCase(); S.est.pag = 0; dibujarEstado(); });
+    dibujarEstado();
+  }).catch(error);
+}
+function filasEstado() {
+  var e = S.est;
+  var l = e.filas.filter(function (f) {
+    if (e.alm && f.a !== e.alm) return false;
+    if (e.st === 'DIF' && !f.df) return false;
+    if (e.st && e.st !== 'DIF' && f.s !== e.st) return false;
+    return !e.txt || (f.m + ' ' + f.d).toUpperCase().indexOf(e.txt) >= 0;
+  });
+  var k = e.orden, num = EST_COLS.filter(function (c) { return c[0] === k; })[0][2];
+  l.sort(function (x, y) {
+    var a = x[k], b = y[k];
+    if (k === 'dv' || k === 'df') { a = Math.abs(a); b = Math.abs(b); }
+    var r = num ? (a === null ? -Infinity : a) - (b === null ? -Infinity : b) : String(a).localeCompare(String(b));
+    return e.desc ? -r : r;
+  });
+  return l;
+}
+function dibujarEstado() {
+  var e = S.est, l = filasEstado(), POR = 100, montos = tiene('montos');
+  var pags = Math.max(1, Math.ceil(l.length / POR)); e.pag = Math.min(e.pag, pags - 1);
+  var neto = l.reduce(function (s, f) { return s + f.dv; }, 0), abs = l.reduce(function (s, f) { return s + Math.abs(f.dv); }, 0);
+  var celda = function (v, nom) { return '<td class="n"' + (nom ? ' title="' + esc(nom) + '"' : '') + '>' + (v === null ? '' : n(v)) + '</td>'; };
+  $('tablaEst').innerHTML = '<p class="sub">' + l.length + ' artículos' + (montos ? ' · dif. neta ' + pesos(neto) + ' · absoluta ' + pesos(abs) : '') + '. Tocá una fila para ver el detalle; pasá el dedo sobre un conteo para ver quién contó.</p>' +
+    '<div class="tabla"><table><thead><tr>' + EST_COLS.filter(function (c) { return montos || c[0] !== 'dv'; }).map(function (c) {
+      return '<th class="ord' + (c[2] ? ' n' : '') + '" data-act="ordEst" data-arg="' + c[0] + '">' + c[1] + (e.orden === c[0] ? (e.desc ? ' ▾' : ' ▴') : '') + '</th>';
+    }).join('') + '</tr></thead><tbody>' +
+    l.slice(e.pag * POR, (e.pag + 1) * POR).map(function (f) {
+      return '<tr class="click" data-act="verArt" data-arg="' + esc(f.k) + '"><td>' + esc(f.a) + '</td><td>' + esc(f.m) + '</td><td>' + esc(f.d) + (f.e !== 'Libre' ? ' <span class="sub">(' + esc(stockTexto(f.e)) + ')</span>' : '') + '</td>' +
+        celda(f.q) + celda(f.c1, f.n1) + celda(f.c2, f.n2) + celda(f.c3, f.n3) +
+        '<td><span class="chip st-' + cls(f.s) + '">' + esc(ESTADO_TEXTO[f.s] || f.s) + '</span>' + (f.aj === 'AJUSTADO' ? '<span class="chip aj">Ajustado</span>' : '') + '</td>' +
+        '<td class="n ' + (f.df < 0 ? 'negativo' : '') + '">' + n(f.df) + ' ' + esc(f.u) + '</td>' + (montos ? '<td class="n ' + (f.dv < 0 ? 'negativo' : '') + '">' + pesos(f.dv) + '</td>' : '') + '</tr>';
+    }).join('') + '</tbody></table></div>' +
+    (pags > 1 ? '<div class="fila" style="margin-top:8px;justify-content:center"><button class="chico sec" data-act="pagEst" data-arg="-1"' + (e.pag ? '' : ' disabled') + '>‹ Anterior</button>' +
+      '<span class="sub">Página ' + (e.pag + 1) + ' de ' + pags + '</span><button class="chico sec" data-act="pagEst" data-arg="1"' + (e.pag < pags - 1 ? '' : ' disabled') + '>Siguiente ›</button></div>' : '');
+}
+ACC.ordEst = function (k) { var e = S.est; if (e.orden === k) e.desc = !e.desc; else { e.orden = k; e.desc = ['dv', 'df', 'q'].indexOf(k) >= 0; } dibujarEstado(); };
+ACC.pagEst = function (d) { S.est.pag += Number(d); dibujarEstado(); window.scrollTo(0, 0); };
+ACC.excelEstado = function () {
+  var montos = tiene('montos');
+  var cab = ['Almacén', 'Material', 'Descripción', 'Estado stock', 'Clase', 'UM', 'SAP', '1º conteo', 'Contó 1º', '2º conteo', 'Contó 2º', '3º conteo', 'Contó 3º', 'Contado final', 'Estado', 'Dif. cantidad'].concat(montos ? ['Dif. $', 'Ajuste SAP'] : []);
+  var filas = filasEstado().map(function (f) {
+    return [f.a, f.m, f.d, f.e, f.c, f.u, f.q, f.c1, f.n1, f.c2, f.n2, f.c3, f.n3, f.f, ESTADO_TEXTO[f.s] || f.s, f.df].concat(montos ? [f.dv, f.aj] : []);
+  });
+  bajarXlsx('Estado_inventario_' + sello() + '.xlsx', 'Estado', [cab].concat(filas), { anchos: [7, 11, 40, 10, 6, 5, 10, 10, 18, 10, 18, 10, 18, 10, 14, 11, 12, 11], texto: [1] });
+};
+
+/* =========================================================================
+   Ajuste SAP: lo aprobado, listo para la transacción zmm_inventario_proc
+   ========================================================================= */
+var PSAP_EST = [['PENDIENTE', 'Para ajustar'], ['REVISAR', 'Revisar'], ['AJUSTADO', 'Ajustados'], ['ANULADO', 'Anulados']];
+function pantallaAjusteSap() {
+  S.vistaLista = false;
+  $('vista').innerHTML = '<p class="sub">Cargando…</p>';
+  api('paraSap', S.token).then(function (r) {
+    S.psap = { r: r, est: (S.psap && S.psap.est) || 'PENDIENTE', alm: '' };
+    dibujarAjusteSap();
+  }).catch(error);
+}
+function dibujarAjusteSap() {
+  var P = S.psap, L = P.r.lineas;
+  var cuenta = {}; L.forEach(function (l) { cuenta[l.estado] = (cuenta[l.estado] || 0) + 1; });
+  var alms = Array.from(new Set(L.map(function (l) { return l.almacen; }))).sort();
+  var l = L.filter(function (x) { return x.estado === P.est && (!P.alm || x.almacen === P.alm); });
+  var pend = P.est === 'PENDIENTE';
+  var h = '<h2>Ajuste SAP</h2><p class="sub">Lo que aprobó el gerente, en el formato de la transacción <b>zmm_inventario_proc</b>. Fecha ' + esc(P.r.fecha) + ' · texto "' + esc(P.r.texto) + '". ' +
+    'Vidrios va por la opción 2 (con pedido y posición); el resto por la opción 3. Subí el archivo sin movimientos pendientes del material: SAP calcula la diferencia contra el stock del momento.</p>' +
+    '<div class="fila envolver" style="margin:10px 0">' + PSAP_EST.map(function (e) {
+      return '<button class="chico ' + (P.est === e[0] ? '' : 'sec') + '" data-act="psapEst" data-arg="' + e[0] + '">' + e[1] + ' (' + (cuenta[e[0]] || 0) + ')</button>';
+    }).join('') + '<select id="psAlm" style="width:auto"><option value="">Todos los almacenes</option>' + alms.map(function (a) { return '<option' + (a === P.alm ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('') + '</select></div>';
+  if (P.est === 'REVISAR') h += '<div class="msg aviso">Estas líneas necesitan que las completes en la hoja "Para SAP" (columna Observación) y les cambies el Estado a PENDIENTE.</div>';
+  if (!l.length) { $('vista').innerHTML = h + '<p class="sub">No hay líneas.</p>'; enlazarPsap(); return; }
+  h += (pend ? '<p class="sub"><a href="#" data-act="psapMarcar" data-arg="1">marcar todas</a> · <a href="#" data-act="psapMarcar" data-arg="0">ninguna</a></p>' : '') +
+    '<div class="tabla" id="tablaSap"><table><thead><tr>' + (pend ? '<th></th>' : '') + '<th>Op.</th><th>Alm.</th><th>Pedido / Pos.</th><th>Material</th><th>Lote</th><th class="n">Tipo stock</th><th class="n">Cantidad</th><th>UM</th><th>Cero</th><th class="n">Dif. cant.</th><th class="n">Dif. $</th><th>' +
+    (P.est === 'AJUSTADO' ? 'Doc. SAP' : 'Aprobó / Observación') + '</th></tr></thead><tbody>' +
+    l.map(function (x) {
+      return '<tr>' + (pend ? '<td><input type="checkbox" class="chkSap" value="' + esc(x.id) + '" checked style="width:20px;height:20px"></td>' : '') +
+        '<td>' + x.opcion + '</td><td>' + esc(x.almacen) + '</td><td>' + esc(x.pedido ? x.pedido + ' / ' + x.posicion : '') + '</td><td>' + esc(x.material) + '</td><td>' + esc(x.lote) + '</td>' +
+        '<td class="n">' + esc(x.tipoStock) + '</td><td class="n">' + (x.cantidad === '' ? '' : n(x.cantidad)) + '</td><td>' + esc(x.um) + '</td><td>' + esc(x.cero) + '</td>' +
+        '<td class="n ' + (x.difCantidad < 0 ? 'negativo' : '') + '">' + n(x.difCantidad) + '</td><td class="n ' + (x.difValor < 0 ? 'negativo' : '') + '">' + pesos(x.difValor) + '</td>' +
+        '<td class="sub">' + (P.est === 'AJUSTADO' ? esc(x.doc) : esc(x.aprobo) + (x.obs ? '<br>' + esc(x.obs) : '')) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+  if (pend) h += '<div class="tarjeta barraAcc"><div class="fila envolver">' +
+    '<button class="crece" id="btnXlsx" data-act="psapExcel">Descargar Excel para SAP</button>' +
+    '<button class="ok crece" data-act="psapDoc">Cargar N° de documento</button></div>' +
+    '<p class="sub" style="margin-bottom:0">1) Descargá el Excel y subilo en SAP. 2) Con el número de documento que te da SAP, marcá las mismas líneas como ajustadas.</p></div>';
+  $('vista').innerHTML = h;
+  enlazarPsap();
+  if ($('btnXlsx')) { $('tablaSap').addEventListener('change', contarPsap); contarPsap(); }
+}
+function enlazarPsap() { $('psAlm').addEventListener('change', function () { S.psap.alm = this.value; dibujarAjusteSap(); }); }
+function marcadasPsap() {
+  var ids = {}; Array.prototype.forEach.call(document.querySelectorAll('.chkSap'), function (c) { if (c.checked) ids[c.value] = true; });
+  return S.psap.r.lineas.filter(function (l) { return ids[l.id]; });
+}
+function contarPsap() { if ($('btnXlsx')) $('btnXlsx').textContent = 'Descargar Excel para SAP (' + marcadasPsap().length + ' líneas)'; }
+ACC.psapEst = function (e) { S.psap.est = e; dibujarAjusteSap(); };
+ACC.psapMarcar = function (v) { Array.prototype.forEach.call(document.querySelectorAll('.chkSap'), function (c) { c.checked = v === '1'; }); contarPsap(); };
+/** Un archivo por opción: SAP lee solo la primera hoja. */
+ACC.psapExcel = function () {
+  var l = marcadasPsap();
+  if (!l.length) { aviso('Marcá al menos una línea.', 'aviso'); return; }
+  var up = function (v) { return String(v === null || v === undefined ? '' : v).toUpperCase(); };
+  var num = function (v) { return v === '' || v === null || v === undefined || isNaN(Number(v)) ? up(v) : Number(v); };
+  var op3 = l.filter(function (x) { return Number(x.opcion) !== 2; }), op2 = l.filter(function (x) { return Number(x.opcion) === 2; });
+  var t = sello();
+  if (op3.length) bajarXlsx('Ajuste_SAP_Op3_' + t + '.xlsx', 'Op3 No Proc general',
+    [['Almacen', 'Material', 'Lote', 'Tipo Stock', 'Cantidad ', 'UM', 'Cero', 'Fecha', 'Texto Libre']].concat(op3.map(function (x) {
+      return [up(x.almacen), up(x.material), up(x.lote), num(x.tipoStock), x.cantidad === '' ? '' : Number(x.cantidad), up(x.um), up(x.cero), up(x.fecha), up(x.texto)];
+    })), { anchos: [8.71, 9, 4.86, 10, 9.29, 4, 5.14, 10.71, 20.14], texto: [0, 1, 2, 5, 6, 7, 8], cabecera: true });
+  if (op2.length) setTimeout(function () {
+    bajarXlsx('Ajuste_SAP_Op2_' + t + '.xlsx', 'Op2 NO Proc con Pedido',
+      [['Almacen', 'Pedido', 'Pos.', 'Material', 'Lote', 'Tipo Stock', 'Cantidad ', 'UM', 'Cero', 'Fecha', 'Texto Libre']].concat(op2.map(function (x) {
+        return [up(x.almacen), num(x.pedido), num(x.posicion), up(x.material), up(x.lote), num(x.tipoStock), x.cantidad === '' ? '' : Number(x.cantidad), up(x.um), up(x.cero), up(x.fecha), up(x.texto)];
+      })), { anchos: [8.71, 11, 5, 9, 4.86, 10, 9.29, 4, 5.14, 10.71, 20.14], texto: [0, 3, 4, 7, 8, 9, 10], cabecera: true });
+  }, 600);
+  aviso((op3.length ? op3.length + ' líneas en el archivo de la opción 3' : '') + (op3.length && op2.length ? ' y ' : '') + (op2.length ? op2.length + ' en el de la opción 2 (con pedido)' : '') + '.', 'ok', 7000);
+};
+ACC.psapDoc = function () {
+  var l = marcadasPsap();
+  if (!l.length) { aviso('Marcá las líneas que ajustaste.', 'aviso'); return; }
+  var doc = prompt('Número de documento que dio SAP para estas ' + l.length + ' líneas:', '');
+  if (!doc) return;
+  api('marcarAjustado', S.token, l.map(function (x) { return x.id; }), doc.trim())
+    .then(function (r) { aviso(r.marcadas + ' líneas marcadas como ajustadas (doc. ' + esc(doc.trim()) + ').', 'ok'); pantallaAjusteSap(); }).catch(error);
+};
+function sello() { var d = new Date(), p = function (x) { return (x < 10 ? '0' : '') + x; }; return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()); }
+
+/* =========================================================================
+   Excel (.xlsx) mínimo, sin librerías: una hoja, cabecera en negrita
+   ========================================================================= */
+var CRC_TABLA = (function () { var t = []; for (var i = 0; i < 256; i++) { var c = i; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; } return t; })();
+function crc32(b) { var c = 0xFFFFFFFF; for (var i = 0; i < b.length; i++) c = CRC_TABLA[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zipSinComprimir(archivos) {
+  var enc = new TextEncoder(), partes = [], central = [], off = 0;
+  archivos.forEach(function (f) {
+    var nom = enc.encode(f[0]), dat = enc.encode(f[1]), crc = crc32(dat);
+    var lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, 0, true); lh.setUint16(12, 33, true); lh.setUint32(14, crc, true); lh.setUint32(18, dat.length, true); lh.setUint32(22, dat.length, true);
+    lh.setUint16(26, nom.length, true); lh.setUint16(28, 0, true);
+    var ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, 0, true); ch.setUint16(14, 33, true); ch.setUint32(16, crc, true); ch.setUint32(20, dat.length, true); ch.setUint32(24, dat.length, true);
+    ch.setUint16(28, nom.length, true); ch.setUint16(30, 0, true); ch.setUint16(32, 0, true); ch.setUint16(34, 0, true); ch.setUint16(36, 0, true);
+    ch.setUint32(38, 0, true); ch.setUint32(42, off, true);
+    partes.push(lh, nom, dat); central.push(ch, nom);
+    off += 30 + nom.length + dat.length;
+  });
+  var tam = central.reduce(function (s, p) { return s + p.byteLength; }, 0);
+  var fin = new DataView(new ArrayBuffer(22));
+  fin.setUint32(0, 0x06054b50, true); fin.setUint16(8, archivos.length, true); fin.setUint16(10, archivos.length, true);
+  fin.setUint32(12, tam, true); fin.setUint32(16, off, true);
+  return new Blob(partes.concat(central, [fin]), { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function xmlEsc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); }
+function colXlsx(i) { var s = ''; i++; while (i) { var r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - 1) / 26); } return s; }
+/** filas: la primera es la cabecera. op.texto: columnas que van siempre como texto. op.anchos: ancho de columnas. */
+function armarXlsx(hoja, filas, op) {
+  op = op || {};
+  var texto = {}; (op.texto || []).forEach(function (i) { texto[i] = true; });
+  var datos = filas.map(function (f, r) {
+    return '<row r="' + (r + 1) + '">' + f.map(function (v, c) {
+      var ref = colXlsx(c) + (r + 1), s = r === 0 ? ' s="1"' : '';
+      if (v === null || v === undefined || v === '') return r === 0 ? '<c r="' + ref + '"' + s + '/>' : '';
+      if (typeof v === 'number' && isFinite(v) && !(r > 0 && texto[c])) return '<c r="' + ref + '"' + s + '><v>' + v + '</v></c>';
+      return '<c r="' + ref + '"' + s + ' t="inlineStr"><is><t xml:space="preserve">' + xmlEsc(v) + '</t></is></c>';
+    }).join('') + '</row>';
+  }).join('');
+  var cols = op.anchos ? '<cols>' + op.anchos.map(function (w, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') + '</cols>' : '';
+  var X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  return zipSinComprimir([
+    ['[Content_Types].xml', X + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'],
+    ['_rels/.rels', X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', X + '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="' + xmlEsc(hoja.slice(0, 31)) + '" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'],
+    ['xl/styles.xml', X + '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font><font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>' +
+      '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="' + (op.cabecera ? 'FFFFFF00' : 'FFD9E1F2') + '"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>' +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+    ['xl/worksheets/sheet1.xml', X + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      (op.cabecera ? '' : '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>') +
+      cols + '<sheetData>' + datos + '</sheetData></worksheet>']
+  ]);
+}
+function bajarXlsx(nombre, hoja, filas, op) {
+  var url = URL.createObjectURL(armarXlsx(hoja, filas, op)), a = document.createElement('a');
+  a.href = url; a.download = nombre; document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 4000);
+}
 
 /* =========================================================================
    Impresión
