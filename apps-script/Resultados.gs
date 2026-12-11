@@ -73,14 +73,17 @@ function lotesDeMaterial_(cat, material) {
 /** Lee los registros que cambian durante el conteo. */
 function cargarRegistros_() {
   var r = { marbetes: {}, porClave: {}, cierres: {}, justificaciones: {}, decisiones: {}, maxPorLegajo: {} };
-  datos_(HOJAS.REGISTRO, 18).forEach(function (f, i) {
+  datos_(HOJAS.REGISTRO).forEach(function (f, i) {
     if (!f[C_REG.numero]) return;
     var c = {
       fila: i + 2, numero: String(f[C_REG.numero]), fecha: f[C_REG.fecha] instanceof Date ? f[C_REG.fecha].getTime() : 0,
       almacen: texto_(f[C_REG.almacen]), material: material_(f[C_REG.material]), descripcion: f[C_REG.descripcion],
       lote: texto_(f[C_REG.lote]), tipoLote: f[C_REG.tipoLote], estado: f[C_REG.estado] || 'Libre', ronda: num_(f[C_REG.ronda]) || 1,
       cantidad: num_(f[C_REG.cantidad]), umb: f[C_REG.umb], legajo: String(f[C_REG.legajo]), nombre: f[C_REG.nombre],
-      anulado: f[C_REG.anulado], impreso: f[C_REG.impreso], alerta: f[C_REG.alerta] || '', obs: f[C_REG.obs]
+      anulado: f[C_REG.anulado], impreso: f[C_REG.impreso], alerta: f[C_REG.alerta] || '', obs: f[C_REG.obs],
+      cargo: String(f[C_REG.cargoLegajo] === undefined ? '' : f[C_REG.cargoLegajo]).trim(),
+      pedido: String(f[C_REG.pedido] === undefined ? '' : f[C_REG.pedido]).trim(),
+      posicion: String(f[C_REG.posicion] === undefined ? '' : f[C_REG.posicion]).trim()
     };
     r.marbetes[c.numero] = c;
     var m = c.numero.match(/^(\w+)-(\d+)$/);

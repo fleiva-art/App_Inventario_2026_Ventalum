@@ -3,19 +3,32 @@
  * Se puede llamar por google.script.run (pantalla dentro de Google) o por POST (pantalla publicada en GitHub Pages).
  */
 
+/**
+ * Permisos por rol. Cuentan todos menos el gerente; recuentan líder, jefe y analista (permiso "recontar").
+ * El jefe es un líder con información de análisis (montos y detalle). Solo el gerente aprueba.
+ * "imprimir" se quita a todos mientras Config diga "Impresión habilitada: NO" (ver permisosDe_).
+ */
 var ROLES = {
   OPERARIO: ['contar'],
-  LIDER: ['contar', 'urgente', 'justificar', 'imprimir', 'avance', 'cerrar', 'anular'],
-  JEFE: ['avance', 'montos', 'detalle', 'preaprobar', 'imprimir'],
+  LIDER: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'cerrar', 'anular'],
+  JEFE: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'cerrar', 'anular'],
   GERENTE: ['avance', 'montos', 'detalle', 'aprobar'],
-  ANALISTA: ['contar', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'aprobar', 'cerrar', 'anular']
+  ANALISTA: ['contar', 'recontar', 'otraPersona', 'urgente', 'justificar', 'imprimir', 'avance', 'montos', 'detalle', 'cerrar', 'anular']
 };
+
+/** Permisos vigentes de un rol según Config (se calculan siempre, no se guardan en la sesión). */
+function permisosDe_(rol, cfg) {
+  var p = (ROLES[rol] || []).slice();
+  if (!(cfg || leerConfig_()).impresionHabilitada) p = p.filter(function (x) { return x !== 'imprimir'; });
+  return p;
+}
+function tienePermiso_(u, permiso, cfg) { return permisosDe_(u.rol, cfg).indexOf(permiso) >= 0; }
 
 var API = {
   login: apiLogin, inicio: apiInicio, indice: apiIndice, catalogo: apiCatalogo, registrar: apiRegistrar,
   cerrarArticulo: apiCerrarArticulo, cerrarAlmacen: apiCerrarAlmacen, anular: apiAnular, urgente: apiUrgente,
   justificar: apiJustificar, subirFoto: apiSubirFoto, avance: apiAvance, detalle: apiDetalle, aprobaciones: apiAprobaciones,
-  aprobar: apiAprobar, articulo: apiArticulo, cambiarPin: apiCambiarPin, revisarAlerta: apiRevisarAlerta, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
+  aprobar: apiAprobar, articulo: apiArticulo, contadores: apiContadores, cambiarPin: apiCambiarPin, revisarAlerta: apiRevisarAlerta, formularios: apiFormularios, marbetes: apiMarbetes, marcarImpresos: apiMarcarImpresos
 };
 
 function doGet() {
@@ -55,8 +68,8 @@ function sesion_(token, sinPin) {
   return u;
 }
 
-function exigir_(u, permiso) {
-  if ((ROLES[u.rol] || []).indexOf(permiso) < 0) throw new Error('Tu usuario no tiene permiso para esta acción.');
+function exigir_(u, permiso, cfg) {
+  if (!tienePermiso_(u, permiso, cfg)) throw new Error('Tu usuario no tiene permiso para esta acción.');
 }
 
 function apiLogin(legajo, pin) {
@@ -86,7 +99,7 @@ function apiLogin(legajo, pin) {
     almacenes: alm.lista,
     // Calidad ve todo el stock (también Libre y Trans./Trasl.) solo en los almacenes que nadie de otra área tiene asignados.
     propios: area === 'Calidad' ? almacenesSoloDeCalidad_(usuarios, alm.lista) : [],
-    permisos: ROLES[u.rol],
+    permisos: permisosDe_(u.rol),
     debeCambiarPin: u.pin === leerConfig_().pinInicial
   };
   var token = Utilities.getUuid();
@@ -169,8 +182,10 @@ function puede_(u, g) {
 
 function contexto_(token, permiso) {
   var u = sesion_(token);
-  if (permiso) exigir_(u, permiso);
-  return { u: u, cat: catalogo_(), reg: cargarRegistros_(), cfg: leerConfig_(), exc: leerExcepciones_() };
+  var cfg = leerConfig_();
+  u.permisos = permisosDe_(u.rol, cfg);
+  if (permiso) exigir_(u, permiso, cfg);
+  return { u: u, cat: catalogo_(), reg: cargarRegistros_(), cfg: cfg, exc: leerExcepciones_() };
 }
 
 function resultadosVisibles_(x, almacen) {
@@ -199,7 +214,8 @@ function apiInicio(token) {
   });
   var motivos = datos_(HOJAS.MOTIVOS).filter(function (f) { return f[0]; }).map(function (f) { return { codigo: f[0], texto: f[1] }; });
   return { usuario: x.u, almacenes: Object.keys(resumen).sort().map(function (k) { return resumen[k]; }), motivos: motivos,
-    aprobacionesHabilitadas: x.cfg.aprobacionesHabilitadas, versionIndice: x.cat.version };
+    aprobacionesHabilitadas: x.cfg.aprobacionesHabilitadas, versionIndice: x.cat.version,
+    almacenesConPedido: x.cfg.almacenesConPedido, minutosCierreAuto: x.cfg.minutosCierreAuto };
 }
 
 /** Materiales del listado de stock (sin cantidades ni precios), para buscar y validar lotes en el celular. */
@@ -216,10 +232,12 @@ function estadoParaCelular_(x, r) {
   var ronda = rondaParaContar_(r);
   var propios = x.reg.porClave[r.clave] || [];
   var enRonda = propios.filter(function (c) { return c.ronda === ronda; });
-  var lotes = {};
+  var lotes = {}, previos = {};
   enRonda.forEach(function (c) { lotes[c.lote] = true; });
-  return { s: r.estado, r: ronda, n: enRonda.length, lc: Object.keys(lotes),
-    yo: propios.some(function (c) { return c.ronda === ronda - 1 && c.legajo === x.u.legajo; }) };
+  propios.forEach(function (c) { if (c.ronda === ronda - 1) previos[c.legajo] = true; });
+  // pl: legajos que contaron la ronda anterior (no pueden hacer el reconteo).
+  return { s: r.estado, r: ronda, n: enRonda.length, lc: Object.keys(lotes), pl: Object.keys(previos),
+    yo: !!previos[x.u.legajo] };
 }
 
 /** Artículos de un almacén para contar, ordenados por valor total del artículo. Sin cantidades de SAP. */
@@ -241,12 +259,14 @@ var MENSAJES = {
   OK: 'Guardado.',
   'EN CONTEO': 'Guardado. Si hay más posiciones de este artículo, seguí cargando. Si no, tocá "No hay más posiciones".',
   'EN RECONTEO': 'Guardado. Si hay más posiciones, seguí cargando. Si no, tocá "No hay más posiciones".',
-  RECONTAR: 'Hay que recontar este artículo. Lo tiene que hacer otra persona.',
+  RECONTAR: 'Hay que recontar este artículo. Lo recuenta un líder, jefe o analista que no haya hecho el conteo anterior.',
   JUSTIFICAR: 'Guardado. El líder tiene que revisar la diferencia.'
 };
 
 /**
- * Registra marbetes. items: [{numero, almacen, material, lote, estado, cantidad, observacion, origen}]
+ * Registra marbetes. items: [{numero, almacen, material, lote, estado, cantidad, observacion, origen, conto, pedido, posicion}]
+ * conto: legajo de quien contó, si lo carga otra persona (líder, jefe o analista). El líder y el jefe solo pueden elegir
+ * personas de su área; el analista, de todas. pedido y posicion: obligatorios en los almacenes de Config (Vidrios).
  * El número de marbete lo genera el celular (legajo-consecutivo), así el operario no espera al servidor.
  * Si un número ya existe se devuelve como repetido (reintentos sin duplicar).
  * Lee y valida sin bloquear; el bloqueo se toma solo para escribir, así muchos celulares no se esperan entre sí.
@@ -261,6 +281,7 @@ function apiRegistrar(token, items) {
   var numeros = (items || []).map(function (it) { return String(it.numero || '').trim(); });
   var marcas = numeros.length ? cache.getAll(numeros.map(function (n) { return 'mb_' + n; })) : {};
   var filas = [], cambiadas = {}, salida = [];
+  var usuarios = null;
   (items || []).forEach(function (it) {
     var numero = String(it.numero || '').trim();
     try {
@@ -280,7 +301,19 @@ function apiRegistrar(token, items) {
       var g = grupoDe_(x.cat, clave);
       if (!puede_(u, g)) throw new Error('No tenés asignado ' + almacen + (estado !== 'Libre' ? ' (' + estado + ')' : '') + ' o este artículo es de otro líder.');
       var cantidad = num_(it.cantidad);
-      if (it.cantidad === '' || it.cantidad === null || isNaN(cantidad) || cantidad < 0) throw new Error('Cantidad inválida.');
+      if (it.cantidad === '' || it.cantidad === null || it.cantidad === undefined || isNaN(cantidad) || cantidad < 0) throw new Error('Cantidad inválida.');
+      // Quién contó: el que carga o, si lo indica un líder, jefe o analista, otra persona.
+      var conto = { legajo: u.legajo, nombre: u.nombre };
+      var otro = String(it.conto || '').trim();
+      if (otro && otro !== u.legajo) {
+        if (!tienePermiso_(u, 'otraPersona', x.cfg)) throw new Error('Solo el líder, el jefe o el analista pueden cargar el conteo de otra persona.');
+        usuarios = usuarios || leerUsuarios_();
+        conto = contadorValido_(u, otro, usuarios);
+      }
+      var pedido = String(it.pedido || '').trim(), posicion = String(it.posicion || '').trim();
+      if (x.cfg.almacenesConPedido.indexOf(almacen) >= 0 && it.origen !== 'NO_HAY' && (!pedido || !posicion)) {
+        throw new Error('En ' + almacen + ' hay que cargar el pedido y la posición.');
+      }
       var lote = normalizarTexto_(it.lote);
       var tipo = tipoDeLote_(lote, g.l, lotesDeMaterial_(x.cat, mat));
       if (tipo === 'INVALIDO') throw new Error('El lote ' + lote + ' no existe en SAP para ' + mat + '.');
@@ -289,16 +322,21 @@ function apiRegistrar(token, items) {
         throw new Error('El artículo ya está en revisión del líder (' + r.estado + '). Avisale al líder.');
       }
       var ronda = rondaParaContar_(r);
-      if (x.cfg.reconteoOtraPersona && ronda > 1 && u.rol !== 'ANALISTA' &&
-        (x.reg.porClave[clave] || []).some(function (c) { return c.ronda === ronda - 1 && c.legajo === u.legajo; })) {
-        throw new Error('El reconteo lo tiene que hacer otra persona.');
+      if (ronda > 1 && !tienePermiso_(u, 'recontar', x.cfg)) throw new Error('El reconteo lo hace un líder, jefe o analista. Avisale a tu líder.');
+      // El analista que carga su propio reconteo sigue exceptuado, como antes; si carga el de otro, se controla a esa persona.
+      var controlar = conto.legajo !== u.legajo || u.rol !== 'ANALISTA';
+      if (x.cfg.reconteoOtraPersona && ronda > 1 && controlar &&
+        (x.reg.porClave[clave] || []).some(function (c) { return c.ronda === ronda - 1 && c.legajo === conto.legajo; })) {
+        throw new Error(conto.legajo === u.legajo ? 'El reconteo lo tiene que hacer otra persona.' :
+          conto.nombre + ' (' + conto.legajo + ') hizo el conteo anterior. El reconteo lo tiene que hacer otra persona.');
       }
       var c = { numero: numero, almacen: almacen, material: mat, lote: lote, tipoLote: tipo, estado: estado, ronda: ronda,
-        cantidad: cantidad, legajo: u.legajo, nombre: u.nombre, fecha: Date.now() };
+        cantidad: cantidad, legajo: conto.legajo, nombre: conto.nombre, fecha: Date.now(),
+        cargo: conto.legajo !== u.legajo ? u.legajo : '', pedido: pedido, posicion: posicion };
       var dup = it.origen === 'NO_HAY' ? null : posibleDuplicado_(x.reg.porClave[clave], c, x.cfg.minutosDuplicado);
       var alerta = dup ? 'Posible doble conteo con ' + dup.numero + ' (' + (dup.nombre || dup.legajo) + ', ' + num_(dup.cantidad) + ')' : '';
-      filas.push([numero, ahora_(), almacen, mat, info.d, lote, tipo, estado, ronda, cantidad, info.u, u.legajo, u.nombre,
-        it.origen || 'APP', it.observacion || '', '', '', alerta]);
+      filas.push([numero, ahora_(), almacen, mat, info.d, lote, tipo, estado, ronda, cantidad, info.u, conto.legajo, conto.nombre,
+        it.origen || 'APP', it.observacion || '', '', '', alerta, c.cargo, c.cargo ? u.nombre : '', pedido, posicion]);
       x.reg.marbetes[numero] = c;
       (x.reg.porClave[clave] = x.reg.porClave[clave] || []).push(c);
       cambiadas[clave] = true;
@@ -341,6 +379,31 @@ function apiRegistrar(token, items) {
   return salida;
 }
 
+/**
+ * Personas que un líder, jefe o analista puede indicar como "quién contó": activas, que no sean gerentes, y
+ * de la misma área que quien carga (el analista ve todas las áreas).
+ */
+function contadoresDe_(u, usuarios) {
+  var porLegajo = {};
+  usuarios.forEach(function (x) { porLegajo[x.legajo] = x; });
+  var area = function (x) { return areaDe_(x, porLegajo[x.reporta]); };
+  return usuarios.filter(function (x) {
+    if (!x.activo || x.rol === 'GERENTE' || x.legajo === u.legajo) return false;
+    return u.rol === 'ANALISTA' || (u.area && area(x) === u.area);
+  }).map(function (x) { return { legajo: x.legajo, nombre: x.nombre, area: area(x) }; })
+    .sort(function (a, b) { return a.nombre < b.nombre ? -1 : 1; });
+}
+function contadorValido_(u, legajo, usuarios) {
+  var x = contadoresDe_(u, usuarios).filter(function (y) { return y.legajo === legajo; })[0];
+  if (!x) throw new Error('El legajo ' + legajo + ' no está activo o no es de tu área' + (u.area ? ' (' + u.area + ')' : '') + '.');
+  return { legajo: x.legajo, nombre: x.nombre };
+}
+function apiContadores(token) {
+  var u = sesion_(token);
+  exigir_(u, 'otraPersona');
+  return contadoresDe_(u, leerUsuarios_());
+}
+
 /** Guarda los tiempos de los últimos envíos para medir la velocidad del servidor. */
 function registrarTiempo_(total, lectura, bloqueo, marbetes) {
   try {
@@ -359,21 +422,78 @@ function registrarCierre_(x, r, tipo) {
   return resultadoDe_(x.cat, x.reg, r.clave, x.cfg, x.exc);
 }
 
-/** "No hay más posiciones": cierra la ronda actual del artículo y lo evalúa. */
-function apiCerrarArticulo(token, clave) {
+/**
+ * "No hay más posiciones": cierra la ronda actual del artículo y lo evalúa.
+ * modo 'AUTO': el celular lo manda solo cuando la persona cerró la app sin responder. No cierra si otra persona
+ * cargó un marbete del mismo artículo en los últimos minutos (está contando otra posición).
+ */
+function apiCerrarArticulo(token, clave, modo) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     var x = contexto_(token, 'contar');
     var r = resultadoDe_(x.cat, x.reg, clave, x.cfg, x.exc);
     if (!puede_(x.u, r.grupo)) throw new Error('No tenés asignado este artículo.');
+    if (modo === 'AUTO') {
+      var ronda = rondaParaContar_(r);
+      var abiertoAuto = ['EN CONTEO', 'EN RECONTEO'].indexOf(r.estado) >= 0 || (r.estado === 'OK' && !r.completo);
+      var minutos = x.cfg.minutosCierreAuto || 10;
+      var otroContando = (x.reg.porClave[clave] || []).some(function (c) {
+        return c.ronda === ronda && c.legajo !== x.u.legajo && c.cargo !== x.u.legajo && Date.now() - c.fecha < minutos * 60000;
+      });
+      if (!abiertoAuto || otroContando) {
+        return { clave: clave, estado: r.estado, omitido: true, st: estadoParaCelular_(x, r),
+          mensaje: otroContando ? 'Otra persona está contando este artículo: se cierra cuando termine.' : 'Ya estaba cerrado.' };
+      }
+      var auto = registrarCierre_(x, r, 'AUTO');
+      actualizarResultados_([auto]);
+      return { clave: clave, estado: auto.estado, mensaje: MENSAJES[auto.estado] || auto.estado, st: estadoParaCelular_(x, auto) };
+    }
     var abierto = ['EN CONTEO', 'EN RECONTEO', 'OK', 'PENDIENTE', 'RECONTAR'].indexOf(r.estado) >= 0;
     if (!abierto) throw new Error('El artículo ya está en revisión (' + r.estado + ').');
     var sinConteo = r.estado === 'PENDIENTE' || r.estado === 'RECONTAR';
-    if (sinConteo && (ROLES[x.u.rol] || []).indexOf('cerrar') < 0) throw new Error('Solo el líder puede cerrar un artículo sin contar.');
+    if (sinConteo && !tienePermiso_(x.u, 'cerrar', x.cfg)) throw new Error('Solo el líder puede cerrar un artículo sin contar.');
     var nuevo = registrarCierre_(x, r, 'ARTICULO');
     actualizarResultados_([nuevo]);
     return { clave: clave, estado: nuevo.estado, mensaje: MENSAJES[nuevo.estado] || nuevo.estado, st: estadoParaCelular_(x, nuevo) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Cierre automático: artículos en conteo cuyo último marbete de la ronda tiene más de N minutos y nadie respondió
+ * "No hay más posiciones". Se registran en Cierres con tipo AUTO. Lo corre el disparador cada 10 minutos o el menú.
+ * soloContar: devuelve la cantidad sin escribir nada.
+ */
+function cerrarSinRespuesta_(soloContar) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var cfg = leerConfig_();
+    var minutos = cfg.minutosCierreAuto;
+    if (!minutos) return { cerrados: 0, desactivado: true };
+    var cat = catalogo_(), reg = cargarRegistros_(), exc = leerExcepciones_();
+    var limite = Date.now() - minutos * 60000;
+    var candidatos = Object.keys(reg.porClave).map(function (k) { return resultadoDe_(cat, reg, k, cfg, exc); }).filter(function (r) {
+      if (!(r.estado === 'EN CONTEO' || r.estado === 'EN RECONTEO' || (r.estado === 'OK' && !r.completo))) return false;
+      var ronda = rondaParaContar_(r);
+      var enRonda = (reg.porClave[r.clave] || []).filter(function (c) { return c.ronda === ronda; });
+      return enRonda.length && enRonda.every(function (c) { return c.fecha && c.fecha < limite; });
+    });
+    if (soloContar || !candidatos.length) return { cerrados: 0, candidatos: candidatos.length, lista: candidatos };
+    var filas = candidatos.map(function (r) {
+      var ronda = rondaParaContar_(r);
+      (reg.cierres[r.clave] = reg.cierres[r.clave] || {})[ronda] = true;
+      return [ahora_(), r.grupo.a, r.grupo.m, r.grupo.e, ronda, 'AUTO', 'Cierre automático (' + minutos + ' min sin respuesta)', 'AUTO'];
+    });
+    var h = hoja_(HOJAS.CIERRES);
+    var ini = h.getLastRow() + 1;
+    h.getRange(ini, 3, filas.length, 1).setNumberFormat('@');
+    h.getRange(ini, 6, filas.length, 1).setNumberFormat('@');
+    h.getRange(ini, 1, filas.length, 8).setValues(filas);
+    actualizarResultados_(candidatos.map(function (r) { return resultadoDe_(cat, reg, r.clave, cfg, exc); }));
+    return { cerrados: filas.length };
   } finally {
     lock.releaseLock();
   }
@@ -631,12 +751,11 @@ function apiArticulo(token, clave) {
   };
 }
 
-/* ---------- Aprobaciones: el jefe pre-aprueba, el gerente aprueba (con o sin pre-aprobación) ---------- */
+/* ---------- Aprobaciones: solo el gerente aprueba o rechaza ---------- */
 
 function apiAprobaciones(token) {
-  var u = sesion_(token);
-  if (u.permisos.indexOf('aprobar') < 0 && u.permisos.indexOf('preaprobar') < 0) throw new Error('Tu usuario no tiene permiso para esta acción.');
-  var x = contexto_(token);
+  var x = contexto_(token, 'aprobar');
+  var u = x.u;
   var motivoTexto = {};
   datos_(HOJAS.MOTIVOS).forEach(function (f) { motivoTexto[f[0]] = f[1]; });
   var lista = resultadosVisibles_(x).filter(function (r) {
@@ -655,11 +774,9 @@ function apiAprobaciones(token) {
 /** datos: {claves, decision: PREAPROBADO | APROBADO | RECHAZADO, comentario} */
 function apiAprobar(token, datos) {
   var u = sesion_(token);
-  var puedeAprobar = u.permisos.indexOf('aprobar') >= 0, puedePre = u.permisos.indexOf('preaprobar') >= 0;
-  if (datos.decision === 'APROBADO' && !puedeAprobar) throw new Error('Solo gerencia o el analista aprueban.');
-  if (datos.decision === 'PREAPROBADO' && !puedePre) throw new Error('La pre-aprobación la hace el jefe.');
-  if (datos.decision === 'RECHAZADO' && !puedeAprobar && !puedePre) throw new Error('Tu usuario no tiene permiso para esta acción.');
-  if (['APROBADO', 'PREAPROBADO', 'RECHAZADO'].indexOf(datos.decision) < 0) throw new Error('Decisión inválida.');
+  // Solo el gerente aprueba o rechaza. Las pre-aprobaciones que ya existen quedan como antecedente.
+  if (!tienePermiso_(u, 'aprobar')) throw new Error('Solo el gerente aprueba o rechaza.');
+  if (['APROBADO', 'RECHAZADO'].indexOf(datos.decision) < 0) throw new Error('Decisión inválida.');
   if (datos.decision === 'RECHAZADO' && !datos.comentario) throw new Error('Para rechazar escribí un comentario.');
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -670,8 +787,7 @@ function apiAprobar(token, datos) {
     (datos.claves || []).forEach(function (k) {
       var r = resultadoDe_(x.cat, x.reg, k, x.cfg, x.exc);
       if (!puede_(u, r.grupo)) return;
-      var validos = datos.decision === 'PREAPROBADO' ? ['JUSTIFICADO'] : ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'];
-      if (u.rol === 'JEFE' && datos.decision === 'RECHAZADO') validos = ['JUSTIFICADO', 'PREAPROBADO'];
+      var validos = ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'];
       if (validos.indexOf(r.estado) < 0) return;
       var g = r.grupo;
       filas.push([nuevoId_('A'), ahora_(), g.a, g.m, r.evaluacion.diferenciaValor, u.nombre, u.areaTexto || u.area, datos.decision,

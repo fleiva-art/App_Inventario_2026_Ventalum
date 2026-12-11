@@ -170,7 +170,7 @@ function api(fn) {
   $('cargando').classList.remove('oculto');
   return llamar.apply(null, args).then(function (r) { $('cargando').classList.add('oculto'); return r; }, function (e) {
     $('cargando').classList.add('oculto');
-    if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { salir(); aviso('La sesión venció. Ingresá de nuevo.', 'mal'); }
+    if (String(e.message).indexOf('SESION_VENCIDA') >= 0) { salir(true); aviso('La sesión venció. Ingresá de nuevo.', 'mal'); }
     if (String(e.message).indexOf('CAMBIAR_PIN') >= 0) { pantallaPin(S.usuario); e = new Error('Primero elegí tu PIN.'); }
     throw e;
   });
@@ -264,7 +264,8 @@ ACC.guardarPin = function () {
   api('cambiarPin', S.token, a).then(function () { aviso('PIN guardado. La próxima vez ingresá con el nuevo.', 'ok', 6000); iniciar(); }).catch(error);
 };
 ACC.salir = function () { salir(); };
-function salir() {
+function salir(forzar) {
+  if (!forzar && S.pendiente && S.token) { avisoPendiente(); return; }
   detenerLector(); if (S.timer) clearInterval(S.timer);
   if (S.cola.length && !confirm('Hay ' + S.cola.length + ' marbetes sin enviar. Si salís quedan guardados en este celular y se envían cuando vuelvas a ingresar. ¿Salir?')) return;
   S.token = null; borrar('inv_token'); pantallaLogin();
@@ -286,14 +287,31 @@ function iniciar() {
     if (p.indexOf('imprimir') >= 0) b.push(['imprimir', 'Imprimir']);
     $('menu').innerHTML = b.map(function (x) { return '<button data-act="ir" data-arg="' + x[0] + '" data-v="' + x[0] + '">' + x[1] + '</button>'; }).join('');
     $('menu').classList.toggle('oculto', b.length < 2);
-    var inicio = r.usuario.rol === 'OPERARIO' ? 'contar' : r.usuario.rol === 'LIDER' ? 'urgente' : b[0][0];
+    S.almacenesConPedido = r.almacenesConPedido || ['VIDR'];
+    var inicio = r.usuario.rol === 'OPERARIO' ? 'contar' : (r.usuario.rol === 'LIDER' || r.usuario.rol === 'JEFE') ? 'urgente' : b[0][0];
     if (r.usuario.rol === 'ANALISTA') inicio = 'avance';
     ir(inicio);
     cargarIndice(r.versionIndice);
+    cerrarPendienteAnterior();
     mostrarCola(); enviarCola();
   }).catch(function (e) { if (String(e.message).indexOf('elegí tu PIN') >= 0) return; S.token = null; borrar('inv_token'); pantallaLogin(); error(e); });
 }
-ACC.ir = function (v) { ir(v); };
+ACC.ir = function (v) { if (S.pendiente) { avisoPendiente(); return; } ir(v); };
+/* Artículo con marbete guardado y sin responder "¿Hay más posiciones?": no se puede salir ni cambiar de pantalla. */
+function marcarPendiente(a) { S.pendiente = { clave: a.k, m: a.m, almacen: S.almacen, t: Date.now() }; guardar('inv_pendiente', S.pendiente); }
+function limpiarPendiente() { S.pendiente = null; borrar('inv_pendiente'); }
+function avisoPendiente() {
+  aviso('Primero respondé si hay más posiciones de <b>' + esc(S.pendiente.m) + '</b>.', 'aviso', 5000);
+  if (S.art && S.art.k === S.pendiente.clave && S.ultimoInfo) pantallaGuardado(S.art, S.ultimoInfo);
+}
+/** Si la app se cerró sin responder, al volver a entrar el artículo se cierra solo (salvo que otra persona lo esté contando). */
+function cerrarPendienteAnterior() {
+  var p = leer('inv_pendiente', true);
+  if (!p || !p.clave) return;
+  limpiarPendiente();
+  encolar({ accion: 'cerrar', modo: 'AUTO', clave: p.clave, numero: 'cerrar-' + p.clave + '-' + Date.now() });
+  aviso('<b>' + esc(p.m) + '</b> quedó sin responder si había más posiciones. Se cierra automáticamente con lo contado.', 'aviso', 10000);
+}
 function ir(v) {
   detenerLector(); if (S.timer) { clearInterval(S.timer); S.timer = null; }
   Array.prototype.forEach.call(document.querySelectorAll('nav button'), function (b) { b.classList.toggle('activo', b.getAttribute('data-v') === v); });
@@ -322,7 +340,7 @@ function encolar(item) { item.encolado = Date.now(); S.cola.push(item); guardar(
 function articuloDe(clave) { return S.cat && clave ? S.cat.articulos.filter(function (a) { return a.k === clave; })[0] : null; }
 function reintentar(espera, e) {
   S.enviando = false;
-  if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(); return; }
+  if (e && String(e.message).indexOf('SESION_VENCIDA') >= 0) { aviso('La sesión venció. Ingresá de nuevo: los marbetes quedan guardados en este celular.', 'mal'); salir(true); return; }
   if (e && String(e.message).indexOf('CAMBIAR_PIN') >= 0) { S.enviando = false; pantallaPin(S.usuario); return; }
   var msg = e ? (e.servidor ? 'El servidor respondió: ' + e.message : 'Sin conexión con el servidor') : '';
   if (msg && msg !== S.errorCola && e.servidor) aviso('<b>No se pudieron enviar los marbetes.</b> ' + esc(e.message) + '. Se reintenta solo; si sigue, avisale al analista.', 'mal', 12000);
@@ -339,12 +357,12 @@ function enviarCola(espera) {
   S.enviando = true; S.ultimoIntento = Date.now(); mostrarCola();
   var primero = S.cola[0];
   if (primero.accion === 'cerrar') {
-    llamar('cerrarArticulo', S.token, primero.clave).then(function (r) {
+    llamar('cerrarArticulo', S.token, primero.clave, primero.modo || '').then(function (r) {
       S.enviando = false; S.errorCola = '';
       S.cola.shift(); guardar('inv_cola', S.cola);
       var a = articuloDe(primero.clave);
       if (a && r.st) a.st = r.st;
-      aviso('<b>' + esc(a ? a.m : 'Artículo') + ' terminado.</b> ' + esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 9000);
+      if (r.omitido) aviso('<b>' + esc(a ? a.m : primero.clave.split('|')[1]) + '</b>: ' + esc(r.mensaje), 'info', 7000); else aviso('<b>' + esc(a ? a.m : 'Artículo') + ' terminado.</b> ' + esc(r.mensaje), r.estado === 'OK' ? 'ok' : r.estado === 'RECONTAR' ? 'mal' : 'aviso', 9000);
       mostrarCola(); if (S.vistaLista) dibujarLista();
       enviarCola();
     }, function (e) {
@@ -573,7 +591,13 @@ function pantallaCarga(a, previo) {
     loteQR = previo.lote && validos.indexOf(previo.lote) >= 0 ? previo.lote : (previo.partes || []).filter(function (p) { return validos.indexOf(p) >= 0; })[0] || '';
   }
   var reconteo = a.st.r > 1 && ['RECONTAR', 'EN RECONTEO'].indexOf(a.st.s) >= 0;
-  var bloqueado = a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA';
+  var sinPermisoReconteo = a.st.r > 1 && !tiene('recontar');
+  var otraPersona = tiene('otraPersona');
+  // Quien contó la ronda anterior no puede recontar; si puede cargar por otra persona, elige a quién.
+  var bloqueado = (a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA' && !otraPersona) || sinPermisoReconteo;
+  var forzarOtro = a.st.yo && reconteo && S.usuario.rol !== 'ANALISTA' && otraPersona;
+  var conPedido = (S.almacenesConPedido || []).indexOf(S.almacen) >= 0;
+  var volver = S.pendiente && S.pendiente.clave === a.k ? 'volverGuardado' : 'volverLista';
   var cerrado = ['JUSTIFICAR', 'JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'].indexOf(a.st.s) >= 0 && S.usuario.rol === 'OPERARIO';
   var puedeCerrar = a.st.n > 0 && ['EN CONTEO', 'EN RECONTEO', 'OK'].indexOf(a.st.s) >= 0;
   var selLote = '';
@@ -585,25 +609,97 @@ function pantallaCarga(a, previo) {
       '<option value="__SIN__">Sin lote (última opción, requiere traslado)</option></select>';
   }
   $('vista').innerHTML =
-    '<div class="fila"><button class="sec chico" data-act="volverLista">‹ Lista</button><h2 class="crece" style="margin:0">Cargar marbete</h2></div>' +
+    '<div class="fila"><button class="sec chico" data-act="' + volver + '">‹ ' + (volver === 'volverGuardado' ? 'Volver' : 'Lista') + '</button><h2 class="crece" style="margin:0">Cargar marbete</h2></div>' +
     (reconteo ? '<div class="msg mal"><b>RECONTEO</b>: contá de nuevo todas las posiciones de este artículo.</div>' : '') +
-    (bloqueado ? '<div class="msg mal">Vos contaste este artículo en la ronda anterior. El reconteo lo tiene que hacer otra persona.</div>' : '') +
+    (sinPermisoReconteo ? '<div class="msg mal">El reconteo lo hace un líder, jefe o analista. Avisale a tu líder.</div>' :
+      bloqueado ? '<div class="msg mal">Vos contaste este artículo en la ronda anterior. El reconteo lo tiene que hacer otra persona.</div>' : '') +
+    (forzarOtro ? '<div class="msg aviso">Vos contaste la ronda anterior: elegí quién hizo este reconteo.</div>' : '') +
     (cerrado ? '<div class="msg aviso">Este artículo ya está en revisión del líder. Si encontraste más, avisale.</div>' : '') +
     (a.f ? '<div class="msg aviso">Este material no tiene stock SAP en ' + esc(S.almacen) + '. Quedará marcado para revisar.</div>' : '') +
     '<div class="tarjeta"><div style="font-size:20px"><b>' + esc(a.m) + '</b></div><div>' + esc(a.d) + '</div>' +
     '<div class="sub" style="margin-top:6px">' + esc(S.almacen) + ' · ' + esc(a.u) + (a.e !== 'Libre' ? ' · <b>' + esc(stockTexto(a.e)) + '</b>' : '') +
     ' · <span class="chip ' + a.c + '">' + a.c + '</span>' + (a.st.r > 1 ? ' · Ronda ' + a.st.r : '') + ' · ' + (a.st.n || 0) + ' marbete(s) cargado(s) en esta ronda</div></div>' +
     (ops ? selLote : '<p class="sub">Material sin lote.</p>') +
+    (conPedido ? '<div class="fila"><div class="crece"><label for="pedido">Pedido</label><input id="pedido" inputmode="numeric" autocomplete="off" value="' + esc(S.ultimoPedido || '') + '"></div>' +
+      '<div style="flex:0 0 34%"><label for="posicion">Posición</label><input id="posicion" inputmode="numeric" autocomplete="off"></div></div>' : '') +
     '<label for="cant">Cantidad contada (' + esc(a.u) + ')</label>' +
-    '<input id="cant" class="cantidad" type="number" inputmode="decimal" step="any" min="0">' +
+    // Texto con teclado numérico: así se puede escribir la coma decimal en cualquier celular (3,5).
+    '<input id="cant" class="cantidad" type="text" inputmode="decimal" autocomplete="off" placeholder="0">' +
+    (otraPersona ? selectorContador(a, forzarOtro) : '') +
     '<label for="obs">Observación (opcional)</label><input id="obs" placeholder="Ej: posición rack 4-B, caja abierta">' +
     '<button class="grande ok" data-act="guardar"' + (bloqueado || cerrado ? ' disabled' : '') + '>Guardar</button>' +
     (puedeCerrar ? '<button class="grande sec" data-act="cerrarArt" data-arg="' + esc(a.k) + '">No hay más posiciones de este artículo</button>' : '');
+  if (otraPersona) cargarContadores(a, forzarOtro);
   setTimeout(function () { var c = $('cant'); if (c && (!ops || $('lote').value)) c.focus(); }, 150);
 }
+ACC.volverGuardado = function () { if (S.ultimoInfo) pantallaGuardado(S.art, S.ultimoInfo); else pantallaLista(); };
+
+/* Quién contó: líder, jefe y analista pueden cargar el conteo de otra persona (de su área; el analista, de todas). */
+function selectorContador(a, forzarOtro) {
+  var otro = forzarOtro || !!S.conto;
+  return '<label>¿Quién contó?</label><div class="fila">' +
+    '<button class="chico ' + (otro ? 'sec' : '') + ' crece" data-act="contoYo"' + (forzarOtro ? ' disabled' : '') + '>Yo</button>' +
+    '<button class="chico ' + (otro ? '' : 'sec') + ' crece" data-act="contoOtro">Otra persona</button></div>' +
+    '<div id="contoSel"' + (otro ? '' : ' class="oculto"') + '><label for="conto">' + (S.usuario.rol === 'ANALISTA' ? 'Usuarios de todas las áreas' : 'Usuarios de ' + esc(S.usuario.area || 'tu área')) + '</label>' +
+    '<select id="conto"><option value="">Cargando…</option></select></div>';
+}
+function cargarContadores(a, forzarOtro) {
+  var dibujar = function (lista) {
+    var sel = $('conto'); if (!sel) return;
+    var excluir = a.st.r > 1 ? (a.st.pl || []) : [];
+    sel.innerHTML = '<option value="">Elegí quién contó…</option>' + lista.map(function (u) {
+      var no = excluir.indexOf(u.legajo) >= 0;
+      return '<option value="' + esc(u.legajo) + '"' + (no ? ' disabled' : '') + (u.legajo === S.conto && !no ? ' selected' : '') + '>' + esc(u.nombre) + ' · ' + esc(u.legajo) +
+        (S.usuario.rol === 'ANALISTA' && u.area ? ' · ' + esc(u.area) : '') + (no ? ' (hizo el conteo anterior)' : '') + '</option>';
+    }).join('');
+  };
+  if (S.contadores) return dibujar(S.contadores);
+  llamar('contadores', S.token).then(function (l) { S.contadores = l; dibujar(l); }).catch(function (e) { if ($('conto')) $('conto').innerHTML = '<option value="">No se pudo cargar la lista</option>'; });
+}
+function marcarConto(otro) {
+  $('contoSel').classList.toggle('oculto', !otro);
+  Array.prototype.forEach.call(document.querySelectorAll('[data-act=contoYo],[data-act=contoOtro]'), function (b) {
+    b.classList.toggle('sec', (b.getAttribute('data-act') === 'contoYo') === otro);
+  });
+}
+ACC.contoYo = function () { S.conto = ''; marcarConto(false); };
+ACC.contoOtro = function () { marcarConto(true); };
+
+/**
+ * Cantidad escrita en el celular: la coma es el decimal (3,5). Si hay punto con grupos de 3 cifras (1.500) se pregunta
+ * si es mil quinientos. Devuelve el número, null si está mal o undefined si la persona eligió corregir.
+ */
+function leerCantidad(txt) {
+  var t = String(txt || '').trim().replace(/\s/g, '');
+  if (!t) return null;
+  if (t.indexOf(',') >= 0) {
+    if (/^\d{1,3}(\.\d{3})+,\d+$/.test(t)) t = t.replace(/\./g, '');
+    if ((t.match(/,/g) || []).length > 1 || t.indexOf('.') >= 0) return null;
+    t = t.replace(',', '.');
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(t)) {
+    var miles = Number(t.replace(/\./g, ''));
+    if (!confirm('Escribiste ' + t + ': ¿son ' + miles + ' enteros?\n\nSi quisiste poner decimales, tocá Cancelar y usá la coma (' + t.replace('.', ',') + ').')) return undefined;
+    return miles;
+  }
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  return Number(t);
+}
 ACC.guardar = function () {
-  var a = S.art, cant = String($('cant').value).replace(',', '.');
-  if (cant === '' || isNaN(Number(cant)) || Number(cant) < 0) { aviso('Ingresá la cantidad. Si no hay material, poné 0.', 'mal'); return; }
+  var a = S.art, cant = leerCantidad($('cant').value);
+  if (cant === undefined) { $('cant').focus(); return; }
+  if (cant === null || isNaN(cant) || cant < 0) { aviso('Ingresá la cantidad con números. Para decimales usá la coma (3,5). Si no hay material, poné 0.', 'mal', 7000); return; }
+  var extra = {};
+  if ($('pedido')) {
+    extra.pedido = $('pedido').value.trim(); extra.posicion = $('posicion').value.trim();
+    if (!extra.pedido || !extra.posicion) { aviso('En ' + esc(S.almacen) + ' cargá el pedido y la posición.', 'mal'); return; }
+    S.ultimoPedido = extra.pedido;
+  }
+  if ($('conto') && !$('contoSel').classList.contains('oculto')) {
+    extra.conto = $('conto').value;
+    if (!extra.conto) { aviso('Elegí quién contó.', 'mal'); return; }
+    S.conto = extra.conto;
+    extra.contoNombre = $('conto').options[$('conto').selectedIndex].text.split(' · ')[0];
+  }
   var lote = '';
   if ($('lote')) {
     lote = $('lote').value;
@@ -614,12 +710,13 @@ ACC.guardar = function () {
       lote = '';
     }
   }
-  if (!controlCantidad(a, lote, Number(cant))) return;
-  var numero = registrarLocal(a, lote, cant, $('obs').value.trim(), 'APP');
-  recordarReciente(a, lote, Number(cant), numero);
-  pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant });
+  if (!controlCantidad(a, lote, cant)) return;
+  var numero = registrarLocal(a, lote, String(cant), $('obs').value.trim(), 'APP', extra);
+  recordarReciente(a, lote, cant, numero);
+  pantallaGuardado(a, { numero: numero, lote: lote, cantidad: cant, conto: extra.conto || '', contoNombre: extra.contoNombre || '' });
 };
-var UMB_ENTERAS = ['UN', 'TI', 'PZA', 'PZ', 'PAR', 'JGO', 'ST', 'CJ', 'UNI', 'BOL', 'ROL'];
+// Unidades de pieza: se cuentan enteras. TI (tira), M, KG, L, M2 aceptan decimales (3,5 TI de un perfil).
+var UMB_ENTERAS = ['UN', 'PZA', 'PZ', 'PAR', 'JGO', 'ST', 'CJ', 'UNI', 'BOL', 'ROL'];
 /** Revisa la cantidad antes de guardar para evitar errores de tipeo. Devuelve false si el operario no confirma. */
 function controlCantidad(a, lote, cant) {
   var umb = String(a.u || '').toUpperCase();
@@ -641,10 +738,12 @@ function recordarReciente(a, lote, cant, numero) {
   S.recientes.push({ k: a.k, lote: lote, cant: cant, numero: numero, t: Date.now() });
 }
 /** Agrega el marbete a la cola y actualiza el artículo en el celular. Devuelve el número de marbete. */
-function registrarLocal(a, lote, cant, obs, origen) {
+function registrarLocal(a, lote, cant, obs, origen, extra) {
   var numero = S.usuario.legajo + '-' + (++S.seq);
   guardar('inv_seq_' + S.usuario.legajo, String(S.seq));
-  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant, observacion: obs, origen: origen });
+  extra = extra || {};
+  encolar({ numero: numero, clave: a.k, almacen: S.almacen, material: a.m, lote: lote, estado: a.e, cantidad: cant, observacion: obs, origen: origen,
+    conto: extra.conto || '', pedido: extra.pedido || '', posicion: extra.posicion || '' });
   if (!articuloDe(a.k)) S.cat.articulos.push(a);
   var lc = (a.st.lc || []).slice();
   if (lc.indexOf(lote) < 0) lc.push(lote);
@@ -656,9 +755,11 @@ function pantallaGuardado(a, ultimo) {
   S.vistaLista = false; S.art = a; S.ultimoGuardado = ultimo.numero; S.ultimoInfo = ultimo;
   var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
   var terminado = S.cola.some(function (c) { return c.accion === 'cerrar' && c.clave === a.k; });
-  var h = '<div class="msg ok" style="font-size:18px"><b>Datos guardados</b><br>Marbete N° <span class="numero">' + esc(ultimo.numero) + '</span><br>Escribí este número en el formulario.</div>' +
+  // Hasta responder, no se puede salir ni cambiar de pantalla (si se cierra la app, el artículo se cierra solo al volver).
+  if (terminado) limpiarPendiente(); else marcarPendiente(a);
+  var h = '<div class="msg ok" style="font-size:18px"><b>Datos guardados</b><br>Marbete N° <span class="numero">' + esc(ultimo.numero) + '</span><br>Anotá este número en la ubicación.</div>' +
     '<div class="tarjeta"><b>' + esc(a.m) + '</b> · ' + esc(a.d) + '<div class="sub">Lote ' + esc(ultimo.lote || 'sin lote') + ' · ' + n(ultimo.cantidad) + ' ' + esc(a.u) +
-    ' · ' + (a.st.n || 0) + ' marbete(s) de este artículo en esta ronda</div></div>';
+    ' · ' + (a.st.n || 0) + ' marbete(s) de este artículo en esta ronda' + (ultimo.contoNombre ? ' · Contó: <b>' + esc(ultimo.contoNombre) + '</b>' : '') + '</div></div>';
   if (faltan.length && !terminado) {
     h += '<h3>Lotes de este artículo que faltan cargar</h3><p class="sub">Si encontrás el lote, cargalo. Si no hay, marcá "No hay" y seguís.</p>' +
       faltan.map(function (l) {
@@ -669,13 +770,14 @@ function pantallaGuardado(a, ultimo) {
   }
   if (!terminado) {
     h += '<h3>¿Hay más posiciones de este artículo?</h3>' +
-      '<div class="fila"><button class="grande sec crece" data-act="otraPosicion">Sí, cargar otra</button>' +
-      '<button class="grande sec crece" data-act="terminarArt">No, terminé</button></div>';
+      '<button class="grande sec" data-act="otraPosicion">Sí, cargar otra</button>' +
+      '<button class="grande sec" data-act="terminarArt">No hay más posiciones</button>' +
+      '<p class="sub">Elegí una opción para seguir.</p>';
   } else {
-    h += '<div class="msg info">Artículo terminado. La app lo evalúa en cuanto se envíen sus marbetes.</div>';
+    h += '<div class="msg info">Artículo cerrado. La app lo evalúa en cuanto se envíen sus marbetes.</div>' +
+      '<h3>¿Desea continuar?</h3><div class="fila"><button class="grande ok crece" data-act="escanear">Escanear el siguiente</button>' +
+      '<button class="grande sec crece" data-act="volverLista">Volver a la lista</button></div>';
   }
-  h += '<h3>¿Desea continuar?</h3><div class="fila"><button class="grande ok crece" data-act="escanear">Escanear el siguiente</button>' +
-    '<button class="grande sec crece" data-act="volverLista">Volver a la lista</button></div>';
   $('vista').innerHTML = h;
   window.scrollTo(0, 0);
 }
@@ -683,20 +785,22 @@ ACC.cargarLote = function (l) { pantallaCarga(S.art, { lote: l }); };
 ACC.otraPosicion = function () { pantallaCarga(S.art, {}); };
 ACC.noHayLote = function (l) {
   var a = S.art;
-  var numero = registrarLocal(a, l, '0', 'No hay stock de este lote', 'NO_HAY');
+  var numero = registrarLocal(a, l, '0', 'No hay stock de este lote', 'NO_HAY', S.ultimoInfo && S.ultimoInfo.conto ? { conto: S.ultimoInfo.conto } : null);
   aviso('Lote ' + esc(l) + ' registrado en 0 (marbete ' + esc(numero) + ').', 'info', 4000);
-  pantallaGuardado(a, { numero: numero, lote: l, cantidad: 0 });
+  pantallaGuardado(a, { numero: numero, lote: l, cantidad: 0, conto: S.ultimoInfo && S.ultimoInfo.conto, contoNombre: S.ultimoInfo && S.ultimoInfo.contoNombre });
 };
 ACC.terminarArt = function () {
   var a = S.art;
   var faltan = (a.l || []).filter(function (l) { return (a.st.lc || []).indexOf(l) < 0; });
   if (faltan.length && !confirm('Quedan ' + faltan.length + ' lote(s) sin cargar (' + faltan.join(', ') + '). Si terminás, se toman como no encontrados. ¿Terminar el artículo?')) return;
   encolar({ accion: 'cerrar', clave: a.k, numero: 'cerrar-' + a.k + '-' + Date.now() });
+  limpiarPendiente();
   pantallaGuardado(a, S.ultimoInfo);
 };
 ACC.cerrarArt = function (k) {
   if (!confirm('¿Confirmás que no hay más posiciones de este artículo en ' + S.almacen + '?')) return;
   encolar({ accion: 'cerrar', clave: k, numero: 'cerrar-' + k + '-' + Date.now() });
+  if (S.pendiente && S.pendiente.clave === k) limpiarPendiente();
   aviso('Listo: el artículo se evalúa en cuanto se envíen sus marbetes.', 'info', 6000);
   pantallaLista();
 };

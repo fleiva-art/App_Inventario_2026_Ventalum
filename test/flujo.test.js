@@ -88,12 +88,32 @@ assert(!r[0].ok && /no existe en SAP/.test(r[0].error)); assert(!r[1].ok && /lis
 r = ctx.apiCerrarArticulo(op.token, art.k);
 assert.strictEqual(r.estado, 'RECONTAR', 'cerrar con faltante pide reconteo');
 r = reg(op.token, [{ numero: '523-4', almacen: 'ALG2', material: art.m, lote: art.l[0], estado: 'Libre', cantidad: g.q }]);
-assert(!r[0].ok && /otra persona/.test(r[0].error), 'el mismo operario no recuenta');
+assert(!r[0].ok && /líder, jefe o analista/.test(r[0].error), 'el operario no recuenta');
+r = reg(op2.token, [{ numero: '524-9', almacen: 'ALG2', material: art.m, lote: art.l[0], estado: 'Libre', cantidad: g.q }]);
+assert(!r[0].ok && /líder, jefe o analista/.test(r[0].error), 'otro operario tampoco recuenta');
+// Mejora 3: el líder carga el reconteo de otra persona de su área, nunca de quien hizo el conteo anterior.
+const contLid = ctx.apiContadores(lid.token);
+assert(contLid.length && contLid.every(u => u.area === 'Logística'), 'el líder ve solo usuarios de su área: ' + JSON.stringify(contLid));
+assert(!contLid.some(u => u.legajo === '800' || u.legajo === '9002'), 'sin Calidad ni gerentes');
+assert(ctx.apiContadores(an.token).some(u => u.legajo === '800'), 'el analista ve todas las áreas');
+assert.throws(() => ctx.apiContadores(op.token), /permiso/);
+assert.strictEqual(ctx.apiCatalogo(lid.token, 'ALG2').articulos.find(a => a.k === art.k).st.pl.join(), '523', 'legajos de la ronda anterior');
+r = reg(lid.token, [{ numero: '700-90', almacen: 'ALG2', material: art.m, lote: art.l[0], estado: 'Libre', cantidad: 1, conto: '523' }]);
+assert(!r[0].ok && /hizo el conteo anterior/.test(r[0].error), 'no puede elegir a quien contó antes');
+r = reg(lid.token, [{ numero: '700-91', almacen: 'ALG2', material: art.m, lote: art.l[0], estado: 'Libre', cantidad: 1, conto: '800' }]);
+assert(!r[0].ok && /no es de tu área/.test(r[0].error), 'no puede elegir a alguien de otra área');
+r = reg(op.token, [{ numero: '523-90', almacen: 'ALG2', material: art.m, lote: art.l[0], estado: 'Libre', cantidad: 1, conto: '524' }]);
+assert(!r[0].ok && /líder, el jefe o el analista/.test(r[0].error), 'el operario no carga por otro');
 const lotes = art.l.length >= 2 ? [art.l[0], art.l[1]] : [art.l[0], art.l[0]];
-r = reg(op2.token, [{ numero: '524-1', almacen: 'ALG2', material: art.m, lote: lotes[0], estado: 'Libre', cantidad: g.q * 0.3 },
-  { numero: '524-2', almacen: 'ALG2', material: art.m, lote: lotes[1], estado: 'Libre', cantidad: g.q * 0.3 }]);
+r = reg(lid.token, [{ numero: '700-1', almacen: 'ALG2', material: art.m, lote: lotes[0], estado: 'Libre', cantidad: g.q * 0.3, conto: '524' },
+  { numero: '700-2', almacen: 'ALG2', material: art.m, lote: lotes[1], estado: 'Libre', cantidad: g.q * 0.3, conto: '524' }]);
+assert(r[0].ok && r[1].ok, JSON.stringify(r));
 assert.strictEqual(r[1].estado, 'EN RECONTEO');
-ctx.apiCerrarArticulo(op2.token, art.k);
+const filaOtro = hojas['Registro de marbetes'].d.find(f => f[0] === '700-1');
+assert.deepStrictEqual([filaOtro[11], filaOtro[12], filaOtro[18], filaOtro[19]], ['524', 'Operario B', '700', 'Líder ALG2'], 'contó y cargó');
+assert.strictEqual(hojas['Registro de marbetes'].d[0][18], 'Cargó (legajo)', 'encabezado de las columnas nuevas');
+assert.strictEqual(ctx.cargarRegistros_().marbetes['700-1'].cargo, '700');
+ctx.apiCerrarArticulo(lid.token, art.k);
 assert.strictEqual(ctx.resultadoDe_(ctx.catalogo_(), ctx.cargarRegistros_(), art.k, ctx.leerConfig_(), ctx.leerExcepciones_()).estado, 'JUSTIFICAR');
 r = reg(op.token, [{ numero: '523-5', almacen: 'ALG2', material: art.m, lote: lotes[0], estado: 'Libre', cantidad: 1 }]);
 assert(!r[0].ok && /revisión del líder/.test(r[0].error));
@@ -133,16 +153,17 @@ const det = ctx.apiDetalle(jefe.token, 'ALG2');
 assert(det.find(x => x.clave === art.k && x.motivo === 'M02'));
 assert.throws(() => ctx.apiDetalle(lid.token, 'ALG2'), /permiso/);
 
-// Aprobación en dos niveles
-assert.throws(() => ctx.apiAprobar(jefe.token, { claves: [art.k], decision: 'PREAPROBADO' }), /no están habilitadas/);
+// Aprobación: solo el gerente
+assert.throws(() => ctx.apiAprobar(ger.token, { claves: [art.k], decision: 'APROBADO' }), /no están habilitadas/);
 hojas['Config'].d.find(f => f[0] === 'Aprobaciones habilitadas')[1] = 'SI';
-assert.throws(() => ctx.apiAprobar(jefe.token, { claves: [art.k], decision: 'APROBADO' }), /Solo gerencia/);
-assert.throws(() => ctx.apiAprobar(ger.token, { claves: [art.k], decision: 'PREAPROBADO' }), /jefe/);
-assert.strictEqual(ctx.apiAprobar(jefe.token, { claves: [art.k], decision: 'PREAPROBADO' }).registradas, 1);
-assert.strictEqual(ctx.apiAprobaciones(ger.token).lista.find(x => x.clave === art.k).estado, 'PREAPROBADO');
+assert.throws(() => ctx.apiAprobar(jefe.token, { claves: [art.k], decision: 'APROBADO' }), /Solo el gerente/);
+assert.throws(() => ctx.apiAprobar(an.token, { claves: [art.k], decision: 'APROBADO' }), /Solo el gerente/, 'el analista ya no aprueba');
+assert.throws(() => ctx.apiAprobar(jefe.token, { claves: [art.k], decision: 'PREAPROBADO' }), /Solo el gerente/, 'el jefe ya no pre-aprueba');
+assert.throws(() => ctx.apiAprobar(ger.token, { claves: [art.k], decision: 'PREAPROBADO' }), /inválida/);
+assert.throws(() => ctx.apiAprobaciones(an.token), /permiso/);
+assert.throws(() => ctx.apiAprobaciones(jefe.token), /permiso/);
 assert.strictEqual(ctx.apiAprobar(gprod.token, { claves: [art.k], decision: 'APROBADO' }).registradas, 0, 'gerente de otra área no aprueba');
 assert.strictEqual(ctx.apiAprobar(ger.token, { claves: [art.k], decision: 'APROBADO' }).registradas, 1);
-const otroJ = ctx.apiAprobaciones(an.token).lista.find(x => x.estado === 'JUSTIFICADO');
 
 // Resultados completos coinciden con el cálculo incremental
 const antes = JSON.stringify(hojas['Resultados'].d.find(f => f[0] === 'ALG2' && f[1] === art.m && f[4] === 'Libre').slice(0, 14));
@@ -181,19 +202,23 @@ const av = ctx.apiAvance(ger.token);
 const det1 = ctx.apiArticulo(ger.token, av.pareto[0].clave);
 assert(det1.material === av.pareto[0].material && det1.marbetes.length && det1.lotes.length);
 const dj = ctx.apiArticulo(ger.token, art.k);
-assert(dj.justificacion && /M02/.test(dj.justificacion.motivo) && dj.decisiones.length === 2);
+assert(dj.justificacion && /M02/.test(dj.justificacion.motivo) && dj.decisiones.length === 1);
 assert.throws(() => ctx.apiArticulo(lid.token, art.k), /permiso/);
 assert(av.motivos.length >= 2 && av.motivos.every((m, i, l) => !i || l[i - 1].valor >= m.valor), 'causas ordenadas por monto');
 assert(Math.abs(av.motivos[av.motivos.length - 1].pctAcumulado - 1) < 1e-9 && av.motivos[0].lista.length);
 console.log('Causas:', av.motivos.map(m => m.motivo + ' ' + m.articulos + ' art. ' + Math.round(m.pctAcumulado * 100) + '%').join(' · '));
 
-// Impresión
+// Impresión: deshabilitada por defecto (Config "Impresión habilitada")
+assert.throws(() => ctx.apiFormularios(lid.token, 'ALG2', ['A'], 2), /permiso/);
+assert(!ctx.apiInicio(lid.token).usuario.permisos.includes('imprimir'), 'sin pestaña Imprimir');
+hojas['Config'].d.push(['Impresión habilitada', 'SI']);
+assert(ctx.apiInicio(lid.token).usuario.permisos.includes('imprimir'));
 const form = ctx.apiFormularios(lid.token, 'ALG2', ['A'], 2);
 assert(form.length && form[0].material && form.filter(f => f.material === form[0].material && f.lote === form[0].lote).length === 2);
 const mbs = ctx.apiMarbetes(lid.token, 'ALG2', true);
-assert(mbs.find(m => m.numero === '524-1' && m.cantidad > 0));
-ctx.apiMarcarImpresos(lid.token, ['524-1']);
-assert(!ctx.apiMarbetes(lid.token, 'ALG2', true).find(m => m.numero === '524-1'));
+assert(mbs.find(m => m.numero === '700-1' && m.cantidad > 0));
+ctx.apiMarcarImpresos(lid.token, ['700-1']);
+assert(!ctx.apiMarbetes(lid.token, 'ALG2', true).find(m => m.numero === '700-1'));
 
 // Asignación de materiales a líderes
 const asignado = ctx.apiCatalogo(op.token, 'ALG2').articulos.find(a => a.e === 'Libre' && a.c === 'A' && a.k !== art.k);
@@ -235,6 +260,59 @@ assert.strictEqual(JSON.stringify(ctx.apiLogin('523', pins['523']).usuario.almac
 hojas['Usuarios'].d.pop();
 hojas['Usuarios'].d.pop();
 console.log('PIN, doble conteo y reintentos OK');
+
+// Etapa 2: quién cuenta. El gerente no cuenta; el jefe cuenta y recuenta.
+const pAlg = ctx.apiCatalogo(jefe.token, 'ALG1').articulos.filter(a => a.st.s === 'PENDIENTE' && a.e === 'Libre' && a.l.length);
+assert.throws(() => ctx.apiCatalogo(ger.token, 'ALG1'), /permiso/, 'el gerente no cuenta');
+let rj = ctx.apiRegistrar(jefe.token, [{ numero: '9010-1', almacen: 'ALG1', material: pAlg[0].m, lote: pAlg[0].l[0], estado: 'Libre', cantidad: 0 }]);
+assert(rj[0].ok, 'el jefe cuenta: ' + JSON.stringify(rj));
+
+// Etapa 2: cierre automático de artículos sin respuesta
+const gA = ctx.catalogo_().grupos;
+const a1 = pAlg[1], a2 = pAlg[2];
+let ra = ctx.apiRegistrar(jefe.token, [{ numero: '9010-7001', almacen: 'ALG1', material: a1.m, lote: a1.l[0], estado: 'Libre', cantidad: gA[a1.k].q * 0.2 }]);
+assert.strictEqual(ra[0].estado, 'EN CONTEO');
+let ca = ctx.apiCerrarArticulo(jefe.token, a1.k, 'AUTO');
+assert(!ca.omitido && ca.estado === 'RECONTAR', 'al volver a entrar se cierra solo: ' + JSON.stringify(ca));
+assert.strictEqual(hojas['Cierres'].d[hojas['Cierres'].getLastRow() - 1][7], 'AUTO');
+assert(ctx.apiCerrarArticulo(jefe.token, a1.k, 'AUTO').omitido, 'si ya estaba cerrado no hace nada');
+ctx.apiRegistrar(jefe.token, [{ numero: '9010-7002', almacen: 'ALG1', material: a2.m, lote: a2.l[0], estado: 'Libre', cantidad: gA[a2.k].q * 0.1 }]);
+ctx.apiRegistrar(an.token, [{ numero: '9001-7002', almacen: 'ALG1', material: a2.m, lote: a2.l[0], estado: 'Libre', cantidad: gA[a2.k].q * 0.1 }]);
+ca = ctx.apiCerrarArticulo(jefe.token, a2.k, 'AUTO');
+assert(ca.omitido && /Otra persona/.test(ca.mensaje), 'no corta a otra persona que está contando');
+assert.strictEqual(ctx.cerrarSinRespuesta_(true).lista.filter(r => r.clave === a2.k).length, 0, 'todavía no pasaron los minutos');
+hojas['Registro de marbetes'].d.forEach(f => { if (f[0] === '9010-7002' || f[0] === '9001-7002') f[1] = new Date(Date.now() - 11 * 60000); });
+const prevAuto = ctx.cerrarSinRespuesta_(true);
+assert(prevAuto.lista.some(r => r.clave === a2.k), 'pasados los minutos queda para cerrar');
+const nAuto = ctx.cerrarSinRespuesta_().cerrados;
+assert(nAuto >= 1);
+assert.strictEqual(ctx.resultadoDe_(ctx.catalogo_(), ctx.cargarRegistros_(), a2.k, ctx.leerConfig_(), ctx.leerExcepciones_()).estado, 'RECONTAR');
+assert.strictEqual(ctx.cerrarSinRespuesta_(true).lista.filter(r => r.clave === a2.k).length, 0, 'no se cierra dos veces');
+hojas['Config'].d.push(['Minutos para cierre automático', 0]);
+assert(ctx.cerrarSinRespuesta_().desactivado, 'con 0 minutos no cierra');
+hojas['Config'].d.pop();
+console.log('Cierre automático OK:', nAuto, 'artículos');
+
+// Etapa 2: Vidrios pide pedido y posición
+const vidr = ctx.apiCatalogo(an.token, 'VIDR').articulos.find(a => a.st.s === 'PENDIENTE' && a.e === 'Libre');
+let rv = ctx.apiRegistrar(an.token, [{ numero: '9001-501', almacen: 'VIDR', material: vidr.m, lote: vidr.l[0] || '', estado: 'Libre', cantidad: 84.5 }]);
+assert(!rv[0].ok && /pedido y la posición/.test(rv[0].error), 'VIDR sin pedido no se guarda');
+rv = ctx.apiRegistrar(an.token, [{ numero: '9001-502', almacen: 'VIDR', material: vidr.m, lote: vidr.l[0] || '', estado: 'Libre', cantidad: '84.5', pedido: '4500012345', posicion: '10' }]);
+assert(rv[0].ok, JSON.stringify(rv));
+const fv = hojas['Registro de marbetes'].d.find(f => f[0] === '9001-502');
+assert.deepStrictEqual([fv[9], fv[20], fv[21]], [84.5, '4500012345', '10'], 'cantidad con decimales, pedido y posición');
+assert.strictEqual(ctx.apiInicio(an.token).almacenesConPedido.join(), 'VIDR');
+rv = ctx.apiRegistrar(an.token, [{ numero: '9001-503', almacen: 'ALG1', material: pAlg[3].m, lote: pAlg[3].l[0], estado: 'Libre', cantidad: 3.5 }]);
+assert(rv[0].ok, 'en otros almacenes no se pide pedido');
+console.log('Vidrios OK');
+
+// Etapa 2: prueba de lectura de la MB52
+const lect = ctx.pruebaLectura_(ctx.leerStockSap_());
+console.log('Prueba de lectura:', JSON.stringify(lect));
+const mal = ctx.pruebaLectura_([{ libre: 24, lote: '7062023' }, { libre: 140, lote: '07062023' }]);
+assert(!mal.ok && mal.mil === 0 && mal.lotes7 === 1, 'detecta miles leídos como coma y lotes sin el 0');
+const bien = ctx.pruebaLectura_([{ libre: 24000, lote: '07062023' }, { libre: 140000, lote: 'A1' }, { libre: 3.5, lote: '' }]);
+assert(bien.ok && bien.mil === 2 && bien.veinteMil === 2 && bien.cientoCuarentaMil === 1 && bien.conDecimales === 1);
 
 // doPost
 const resp = JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ fn: 'inicio', args: [op.token] }) } }));

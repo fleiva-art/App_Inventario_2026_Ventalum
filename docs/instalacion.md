@@ -36,6 +36,25 @@ Para regenerar la pantalla después de un cambio: `node tools/build.js <URL /exe
 
 El día del inventario, con la MB52 del congelamiento: importar y después **2. Actualizar stock SAP** (no borra los marbetes).
 
+## 4 bis. Controlar la lectura de la MB52
+
+Después de importar, **Inventario > Probar lectura de stock SAP**. No modifica nada: cuenta los artículos con 1.000,
+20.000 y 140.000 o más y los lotes de 7 dígitos. Si ningún artículo llega a 1.000, los puntos de miles se tomaron como
+coma (24.000 → 24): no actualices el stock y volvé a importar. Si hay lotes de 7 dígitos, perdieron el 0 inicial.
+
+## 4 ter. Parámetros de la etapa 2 (pestaña Config)
+
+Se agregan como filas nuevas en Config (columna A el parámetro, columna B el valor). Si no están, valen los valores por defecto.
+
+| Parámetro | Por defecto | Uso |
+|---|---|---|
+| Impresión habilitada | NO | SI vuelve a mostrar la pestaña Imprimir |
+| Minutos para cierre automático | 10 | Minutos sin respuesta para cerrar un artículo solo. 0 = no cerrar |
+| Almacenes con pedido y posición | VIDR | Almacenes donde el conteo pide pedido y posición (separados por coma) |
+
+Para que el cierre automático corra solo: **Inventario > Activar cierre automático (cada 10 minutos)** (una sola vez).
+**Inventario > Cerrar artículos sin respuesta** muestra cuántos hay y los cierra si se confirma.
+
 ## 5. Asignar materiales y operarios a cada líder
 
 - **Operarios → líder:** en *Usuarios*, columna **Reporta a (legajo)** = legajo del líder. El operario ve los almacenes y el área de su líder.

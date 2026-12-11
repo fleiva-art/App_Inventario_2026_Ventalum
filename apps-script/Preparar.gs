@@ -13,10 +13,14 @@ function onOpen() {
     .addItem('2. Actualizar stock SAP (día del inventario)', 'menuActualizarObjetivos')
     .addSeparator()
     .addItem('Importar MB52 desde Drive', 'menuImportarMb52')
+    .addItem('Probar lectura de stock SAP', 'menuProbarLectura')
     .addItem('Armar planilla de asignación de materiales', 'menuArmarAsignacion')
     .addSeparator()
     .addItem('Recalcular resultados', 'menuRecalcular')
     .addItem('Generar lista de ajuste SAP', 'menuGenerarAjuste')
+    .addSeparator()
+    .addItem('Cerrar artículos sin respuesta', 'menuCerrarSinRespuesta')
+    .addItem('Activar cierre automático (cada 10 minutos)', 'menuActivarCierreAuto')
     .addSeparator()
     .addSubMenu(ui.createMenu('Pruebas')
       .addItem('Medir velocidad del servidor', 'menuMedirVelocidad')
@@ -113,6 +117,78 @@ function menuRecalcular() {
   SpreadsheetApp.getActive().toast(n + ' artículos recalculados', 'Inventario');
 }
 
+/**
+ * Prueba de lectura de la MB52: si hay cantidades de 1.000, 20.000 y 140.000 o más, los puntos de miles se leyeron bien.
+ * Si la mayor cantidad no llega a 1.000, lo más probable es que los puntos se hayan tomado como coma (24.000 → 24).
+ * También cuenta lotes de 7 dígitos (perdieron el 0 inicial). No modifica nada.
+ */
+function pruebaLectura_(stock) {
+  var campos = ['libre', 'traslado', 'calidad', 'bloqueado', 'devolucion'];
+  var cant = stock.map(function (f) { return Math.max.apply(null, campos.map(function (c) { return Math.abs(f[c] || 0); })); });
+  var cuenta = function (min) { return cant.filter(function (q) { return q >= min; }).length; };
+  var r = { filas: stock.length, mil: cuenta(1000), veinteMil: cuenta(20000), cientoCuarentaMil: cuenta(140000),
+    maxima: cant.reduce(function (m, q) { return Math.max(m, q); }, 0),
+    lotes7: stock.filter(function (f) { return /^\d{7}$/.test(f.lote); }).length,
+    conDecimales: cant.filter(function (q) { return Math.round(q) !== q; }).length };
+  r.ok = r.filas > 0 && r.mil > 0 && r.veinteMil > 0 && r.cientoCuarentaMil > 0 && !r.lotes7;
+  return r;
+}
+
+function menuProbarLectura() {
+  var r = pruebaLectura_(leerStockSap_());
+  var f = function (x) { return Number(x).toLocaleString('es-AR'); };
+  var texto = 'Filas leídas: ' + f(r.filas) +
+    '\nArtículos con 1.000 o más: ' + f(r.mil) + (r.mil ? '  ✓' : '  ✗') +
+    '\nArtículos con 20.000 o más: ' + f(r.veinteMil) + (r.veinteMil ? '  ✓' : '  ✗') +
+    '\nArtículos con 140.000 o más: ' + f(r.cientoCuarentaMil) + (r.cientoCuarentaMil ? '  ✓' : '  ✗') +
+    '\nMayor cantidad: ' + f(r.maxima) +
+    '\nCantidades con decimales: ' + f(r.conDecimales) +
+    '\nLotes de 7 dígitos (sin el 0 inicial): ' + f(r.lotes7) + (r.lotes7 ? '  ✗' : '  ✓');
+  var titulo;
+  if (r.ok) titulo = '✓ Los números se leyeron bien';
+  else if (!r.mil) {
+    titulo = '✗ Ningún artículo llega a 1.000';
+    texto += '\n\nEs probable que los puntos de miles se hayan tomado como coma (24.000 → 24). No actualices el stock: ' +
+      'volvé a importar con Inventario > Importar MB52 desde Drive.';
+  } else {
+    titulo = '⚠ Revisá la lectura';
+    if (!r.veinteMil || !r.cientoCuarentaMil) texto += '\n\nHay pocas cantidades grandes. Si en SAP hay artículos de 20.000 o 140.000, la importación está mal.';
+    if (r.lotes7) texto += '\n\nHay lotes que perdieron el 0 inicial. Importá con Inventario > Importar MB52 desde Drive, no copiando y pegando.';
+  }
+  SpreadsheetApp.getUi().alert(titulo, texto, SpreadsheetApp.getUi().ButtonSet.OK);
+  return r;
+}
+
+/** Menú: muestra cuántos artículos quedaron sin responder "No hay más posiciones" y los cierra si se confirma. */
+function menuCerrarSinRespuesta() {
+  var ui = SpreadsheetApp.getUi();
+  var cfg = leerConfig_();
+  if (!cfg.minutosCierreAuto) { ui.alert('Cierre automático desactivado', 'En Config, "Minutos para cierre automático" está en 0.', ui.ButtonSet.OK); return; }
+  var prev = cerrarSinRespuesta_(true);
+  if (!prev.candidatos) { ui.alert('No hay artículos sin responder con más de ' + cfg.minutosCierreAuto + ' minutos.'); return; }
+  var porAlm = {};
+  prev.lista.forEach(function (r) { porAlm[r.grupo.a] = (porAlm[r.grupo.a] || 0) + 1; });
+  var resp = ui.alert('Cerrar ' + prev.candidatos + ' artículos', 'Quedaron en conteo sin responder "No hay más posiciones" ' +
+    'y su último marbete tiene más de ' + cfg.minutosCierreAuto + ' minutos:\n' +
+    Object.keys(porAlm).sort().map(function (a) { return a + ': ' + porAlm[a]; }).join(' · ') +
+    '\n\nSe cierran con lo contado (quedan en Cierres con tipo AUTO). ¿Cerrarlos?', ui.ButtonSet.YES_NO);
+  if (resp !== ui.Button.YES) return;
+  var r = cerrarSinRespuesta_();
+  ui.alert(r.cerrados + ' artículos cerrados.');
+}
+
+/** Disparador cada 10 minutos (lo instala el menú). */
+function cierreAutomaticoProgramado() { cerrarSinRespuesta_(); }
+
+function menuActivarCierreAuto() {
+  var ui = SpreadsheetApp.getUi();
+  var ya = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'cierreAutomaticoProgramado'; });
+  if (ya) { ui.alert('El cierre automático ya está activo.'); return; }
+  ScriptApp.newTrigger('cierreAutomaticoProgramado').timeBased().everyMinutes(10).create();
+  ui.alert('Cierre automático activado', 'Cada 10 minutos se cierran los artículos que quedaron sin responder "No hay más posiciones". ' +
+    'Para desactivarlo, en Config poné "Minutos para cierre automático" en 0.', ui.ButtonSet.OK);
+}
+
 function menuLinkApp() {
   var url = ScriptApp.getService().getUrl();
   var web = PropertiesService.getScriptProperties().getProperty('URL_WEB') || '';
@@ -165,6 +241,16 @@ function escribirRegistros_(filas) {
   h.getRange(inicio, 4, filas.length, 1).setNumberFormat('@');
   h.getRange(inicio, 6, filas.length, 1).setNumberFormat('@');
   h.getRange(inicio, 12, filas.length, 1).setNumberFormat('@');
+  // Columnas nuevas (Cargó, Pedido, Posición): se agrega el encabezado si la pestaña es anterior.
+  var enc = ENCABEZADOS[HOJAS.REGISTRO];
+  if (filas[0].length > C_REG.alerta + 1 && String(h.getRange(1, C_REG.cargoLegajo + 1).getValue()) !== enc[C_REG.cargoLegajo]) {
+    h.getRange(1, C_REG.cargoLegajo + 1, 1, enc.length - C_REG.cargoLegajo).setValues([enc.slice(C_REG.cargoLegajo)])
+      .setFontWeight('bold').setBackground('#1F3864').setFontColor('#FFFFFF');
+  }
+  if (filas[0].length > C_REG.cargoLegajo) {
+    h.getRange(inicio, C_REG.cargoLegajo + 1, filas.length, 1).setNumberFormat('@');
+    h.getRange(inicio, C_REG.pedido + 1, filas.length, 2).setNumberFormat('@');
+  }
   h.getRange(inicio, 1, filas.length, filas[0].length).setValues(filas);
 }
 

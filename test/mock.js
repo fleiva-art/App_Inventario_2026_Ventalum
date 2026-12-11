@@ -20,6 +20,7 @@ Hoja.prototype = {
       getValues() { const out = []; for (let i = 0; i < nf; i++) { const r = h.d[fil - 1 + i] || []; out.push(Array.from({ length: nc }, (_, j) => r[co - 1 + j] === undefined ? '' : r[co - 1 + j])); } return out; },
       setValues(v) { for (let i = 0; i < nf; i++) { h.d[fil - 1 + i] = h.d[fil - 1 + i] || []; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = v[i][j]; } return rango; },
       setValue(v) { return rango.setValues([[v]]); },
+      getValue() { return rango.getValues()[0][0]; },
       setNumberFormat() { return rango; },
       clearContent() { for (let i = 0; i < nf; i++) { if (!h.d[fil - 1 + i]) continue; for (let j = 0; j < nc; j++) h.d[fil - 1 + i][co - 1 + j] = ''; } return rango; }
     });

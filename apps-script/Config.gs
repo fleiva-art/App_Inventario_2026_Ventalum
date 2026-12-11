@@ -11,7 +11,8 @@ var HOJAS = {
 
 var ENCABEZADOS = {
   'Registro de marbetes': ['N° marbete', 'Fecha y hora', 'Almacén', 'Material', 'Descripción', 'Lote', 'Tipo de lote',
-    'Estado stock', 'Ronda', 'Cantidad', 'UMB', 'Legajo', 'Nombre', 'Origen', 'Observación', 'Anulado', 'Impreso', 'Alerta'],
+    'Estado stock', 'Ronda', 'Cantidad', 'UMB', 'Legajo', 'Nombre', 'Origen', 'Observación', 'Anulado', 'Impreso', 'Alerta',
+    'Cargó (legajo)', 'Cargó (nombre)', 'Pedido', 'Posición'],
   'Cierres': ['Fecha y hora', 'Almacén', 'Material', 'Estado stock', 'Ronda', 'Legajo', 'Nombre', 'Tipo'],
   'Objetivos': ['Almacén', 'Material', 'Descripción', 'UMB', 'Estado stock', 'Cantidad SAP', 'Valor SAP ($)', 'Precio unitario ($)',
     '% valor acumulado', 'Clase', 'Prioridad', 'Tolerancia %', 'Líder', 'Área', 'Lotes'],
@@ -29,7 +30,9 @@ var ENCABEZADO_STOCK = ['Material', 'Centro', 'Texto breve de material', 'Almac�
   'Valor libre util.', 'Trans./Trasl.', 'Valor trans.', 'En control calidad', 'Valor en insp. cal.', 'Stock no libre', 'Valor no libre',
   'Bloqueado', 'Valor stock bloq.', 'Devoluciones', 'Valor stock bl. dev.'];
 var C_REG = { numero: 0, fecha: 1, almacen: 2, material: 3, descripcion: 4, lote: 5, tipoLote: 6, estado: 7, ronda: 8,
-  cantidad: 9, umb: 10, legajo: 11, nombre: 12, origen: 13, obs: 14, anulado: 15, impreso: 16, alerta: 17 };
+  cantidad: 9, umb: 10, legajo: 11, nombre: 12, origen: 13, obs: 14, anulado: 15, impreso: 16, alerta: 17,
+  cargoLegajo: 18, cargoNombre: 19, pedido: 20, posicion: 21 };
+/** Legajo y Nombre del registro son de quien contó; "Cargó" es quien lo cargó en el celular si fue otra persona. */
 var C_CIE = { fecha: 0, almacen: 1, material: 2, estado: 3, ronda: 4, legajo: 5, nombre: 6, tipo: 7 };
 var C_OBJ = { almacen: 0, material: 1, descripcion: 2, umb: 3, estado: 4, cantidad: 5, valor: 6, precio: 7, pctAcumulado: 8,
   clase: 9, prioridad: 10, tolerancia: 11, lider: 12, area: 13, lotes: 14 };
@@ -192,7 +195,13 @@ function leerConfig_() {
     reconteoOtraPersona: si('Reconteo por otra persona', true),
     pinInicial: String(p['PIN inicial'] === undefined || p['PIN inicial'] === '' ? '1234' : p['PIN inicial']).trim(),
     minutosDuplicado: v('Minutos para avisar posible doble conteo', 15),
-    lineasPorDocumento: v('Líneas por documento MI10', 10)
+    lineasPorDocumento: v('Líneas por documento MI10', 10),
+    // Etapa 2: impresión apagada salvo que Config diga SI; cierre automático de artículos sin respuesta (0 = no cerrar);
+    // almacenes donde el conteo pide pedido y posición (Vidrios).
+    impresionHabilitada: si('Impresión habilitada', false),
+    minutosCierreAuto: v('Minutos para cierre automático', 10),
+    almacenesConPedido: listaAlmacenes_(p['Almacenes con pedido y posición'] === undefined || p['Almacenes con pedido y posición'] === '' ? 'VIDR' :
+      p['Almacenes con pedido y posición']).lista
   };
 }
 
