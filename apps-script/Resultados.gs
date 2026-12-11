@@ -72,7 +72,7 @@ function lotesDeMaterial_(cat, material) {
 
 /** Lee los registros que cambian durante el conteo. */
 function cargarRegistros_() {
-  var r = { marbetes: {}, porClave: {}, cierres: {}, justificaciones: {}, decisiones: {}, reaperturas: {}, maxPorLegajo: {} };
+  var r = { marbetes: {}, porClave: {}, cierres: {}, justificaciones: {}, decisiones: {}, reaperturas: {}, maxPorLegajo: {}, ajustes: {} };
   datos_(HOJAS.REGISTRO).forEach(function (f, i) {
     if (!f[C_REG.numero]) return;
     var c = {
@@ -119,17 +119,58 @@ function cargarRegistros_() {
       aprobador: f[C_APROB.aprobador], comentario: f[C_APROB.comentario], rol: f[C_APROB.rol]
     });
   });
+  // Para SAP: diferencia que se ajustó en SAP por artículo (para no recalcularla cuando se sube un stock nuevo).
+  leerParaSap_().forEach(function (l) {
+    if (l.estado === 'ANULADO') return;
+    var k = claveResultado_(l.almacen, l.material, l.estadoStock || 'Libre');
+    var a = r.ajustes[k] = r.ajustes[k] || { ajustadas: 0, pendientes: 0, difCantidad: 0, difValor: 0 };
+    if (l.estado === 'AJUSTADO') a.ajustadas++; else a.pendientes++;
+    a.difCantidad = Math.round((a.difCantidad + l.difCantidad) * 1e6) / 1e6;
+    a.difValor += l.difValor;
+  });
   return r;
+}
+
+/**
+ * Artículo ya ajustado en SAP: todas sus líneas de Para SAP están AJUSTADO y lo último que pasó fue la aprobación
+ * (no se reabrió ni se volvió a decidir después). Se congela la diferencia del momento del ajuste, aunque se suba un stock nuevo.
+ */
+function ajusteCongelado_(reg, clave) {
+  var a = (reg.ajustes || {})[clave];
+  if (!a || !a.ajustadas || a.pendientes) return null;
+  var dec = (reg.decisiones[clave] || []).slice().sort(function (x, y) { return x.fecha - y.fecha; });
+  var ultima = dec[dec.length - 1];
+  if (!ultima || ultima.decision !== 'APROBADO') return null;
+  var reap = (reg.reaperturas || {})[clave] || [];
+  if (reap.some(function (x) { return x.fecha > ultima.fecha; })) return null;
+  return a;
 }
 
 function resultadoDe_(cat, reg, clave, cfg, excepciones) {
   var g = grupoDe_(cat, clave);
   var r = derivarResultado_({ cantidad: g.q, precio: g.p, clase: g.c, umb: g.u }, reg.porClave[clave] || [], reg.cierres[clave],
     reg.justificaciones[clave], reg.decisiones[clave], cfg, excepciones[g.a + '|' + g.m], (reg.reaperturas || {})[clave]);
+  var aj = ajusteCongelado_(reg, clave);
+  if (aj && r.ronda) {
+    var sapAjuste = Math.round((r.cantidadFisica - aj.difCantidad) * 1e6) / 1e6;
+    r.evaluacion = { diferencia: aj.difCantidad, diferenciaPct: sapAjuste ? aj.difCantidad / sapAjuste : 0, diferenciaValor: aj.difValor,
+      tolerancia: r.evaluacion ? r.evaluacion.tolerancia : 0, dentro: false, regla: 'Ajustado en SAP (diferencia al ajustar)' };
+    r.estado = 'APROBADO';
+    r.ajustado = true;
+    r.cantidadSapAjuste = sapAjuste;
+    if (!r.justificacion) {
+      var js = reg.justificaciones[clave] || [];
+      r.justificacion = js.reduce(function (m, j) { return !m || j.fecha >= m.fecha ? j : m; }, null);
+    }
+    if (!r.decisiones) r.decisiones = reg.decisiones[clave] || [];
+  }
   r.grupo = g;
   r.clave = clave;
   return r;
 }
+
+/** Cantidad SAP con la que se compara: la del momento del ajuste si el artículo ya se ajustó. */
+function sapDe_(r) { return r.cantidadSapAjuste !== undefined ? r.cantidadSapAjuste : r.grupo.q; }
 
 /** Todas las claves que tienen objetivo o algún registro. */
 function todasLasClaves_(cat, reg) {
@@ -142,7 +183,7 @@ function todasLasClaves_(cat, reg) {
 
 function filaResultado_(r) {
   var g = r.grupo, e = r.evaluacion;
-  return [g.a, g.m, g.d, g.u, g.e, g.c, g.q, r.ronda ? r.cantidadFisica : '', e ? e.diferencia : '', e ? e.diferenciaPct : '',
+  return [g.a, g.m, g.d, g.u, g.e, g.c, sapDe_(r), r.ronda ? r.cantidadFisica : '', e ? e.diferencia : '', e ? e.diferenciaPct : '',
     e ? e.diferenciaValor : '', e ? e.regla : '', r.ronda || '', r.estado, g.ar, r.marbetes || 0, ahora_()];
 }
 

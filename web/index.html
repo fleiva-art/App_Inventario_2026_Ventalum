@@ -1318,7 +1318,7 @@ function listarAprob() {
     ' · <a href="#" data-act="marcar" data-arg="1">marcar todos</a> · <a href="#" data-act="marcar" data-arg="0">ninguno</a></p>' +
     l.map(function (x) {
       var aj = x.estado === 'APROBADO' ? (x.ajuste === 'AJUSTADO' ? '<span class="chip aj">Ajustado en SAP</span>' : '<span class="chip">Falta ajustar en SAP</span>') : '';
-      return '<div class="tarjeta"><label class="fila" style="align-items:flex-start;margin:0;color:inherit;font-size:inherit"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" data-v="' + x.diferenciaValor + '" style="width:24px;height:24px;flex:none">' +
+      return '<div class="tarjeta"><label class="fila" style="align-items:flex-start;margin:0;color:inherit;font-size:inherit"><input type="checkbox" class="chkAprob" value="' + esc(x.clave) + '" data-v="' + x.diferenciaValor + '"' + (x.ajuste === 'AJUSTADO' ? ' disabled title="Ya está ajustado en SAP"' : '') + ' style="width:24px;height:24px;flex:none">' +
         '<div class="crece"><b>' + esc(x.material) + '</b> · ' + esc(x.descripcion) + ' <span class="chip st-' + cls(x.estado) + '">' + (ESTADO_TEXTO[x.estado] || x.estado) + '</span>' +
         (x.informe ? '<span class="chip inf">Informe del analista</span>' : '') + aj +
         '<div class="sub">' + x.almacen + (x.estadoStock !== 'Libre' ? ' · ' + esc(stockTexto(x.estadoStock)) : '') + ' · SAP ' + n(x.cantidadSap) + ' ' + esc(x.umb) + '</div>' +
@@ -1339,7 +1339,7 @@ function botonesAprob() {
   $('btnAprobar').textContent = c.length ? 'Aprobar ' + c.length + ' · ' + pesos(neto) : 'Aprobar seleccionados';
   $('btnRechazar').textContent = c.length ? 'Rechazar ' + c.length : 'Rechazar seleccionados';
 }
-ACC.marcar = function (v) { Array.prototype.forEach.call(document.querySelectorAll('.chkAprob'), function (c) { c.checked = v === '1'; }); botonesAprob(); };
+ACC.marcar = function (v) { Array.prototype.forEach.call(document.querySelectorAll('.chkAprob'), function (c) { c.checked = v === '1' && !c.disabled; }); botonesAprob(); };
 ACC.decidir = function (decision) {
   var c = Array.prototype.filter.call(document.querySelectorAll('.chkAprob'), function (x) { return x.checked; });
   var claves = c.map(function (x) { return x.value; });

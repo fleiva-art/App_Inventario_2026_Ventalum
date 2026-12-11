@@ -591,7 +591,7 @@ function apiUrgente(token) {
     if (r.estado === 'EN CONTEO' || r.estado === 'EN RECONTEO') { b.ronda = r.ronda; b.marbetes = detalleMarbetes_(x, r.clave, r.ronda); out.enConteo.push(b); return; }
     if (r.estado === 'JUSTIFICAR' || r.estado === 'RECHAZADO') {
       b.situacion = r.estado;
-      b.cantidadSap = g.q; b.cantidadFisica = r.cantidadFisica;
+      b.cantidadSap = sapDe_(r); b.cantidadFisica = r.cantidadFisica;
       b.diferencia = r.evaluacion.diferencia; b.diferenciaValor = r.evaluacion.diferenciaValor;
       b.marbetes = detalleMarbetes_(x, r.clave);
       if (r.estado === 'RECHAZADO') {
@@ -748,7 +748,7 @@ function apiDetalle(token, almacen) {
   return resultadosVisibles_(x, almacen).filter(function (r) { return r.estado !== 'PENDIENTE'; }).map(function (r) {
     var g = r.grupo, e = r.evaluacion, j = r.justificacion;
     return { clave: r.clave, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, clase: g.c, prioridad: g.o, estado: r.estado,
-      ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, diferencia: e ? e.diferencia : 0, diferenciaValor: e ? e.diferenciaValor : 0,
+      ronda: r.ronda, cantidadSap: sapDe_(r), cantidadFisica: r.cantidadFisica, diferencia: e ? e.diferencia : 0, diferenciaValor: e ? e.diferenciaValor : 0,
       motivo: j ? j.motivo : '', detalle: j ? j.detalle : '', evidencia: j ? j.evidencia : '', marbetes: detalleMarbetes_(x, r.clave) };
   }).sort(function (a, b) { return Math.abs(b.diferenciaValor) - Math.abs(a.diferenciaValor); });
 }
@@ -764,7 +764,7 @@ function apiEstado(token) {
     var g = r.grupo, e = r.evaluacion, c = conteosPorRonda_(x.reg, r.clave);
     var ronda = function (n) { return c.filter(function (y) { return y.ronda === n; })[0]; };
     var r1 = ronda(1), r2 = ronda(2), r3 = c.filter(function (y) { return y.ronda >= 3; }).pop();
-    return { k: r.clave, a: g.a, m: g.m, d: g.d, u: g.u, e: g.e, c: g.c, s: r.estado, q: g.q,
+    return { k: r.clave, a: g.a, m: g.m, d: g.d, u: g.u, e: g.e, c: g.c, s: r.estado, q: sapDe_(r),
       c1: r1 ? r1.cantidad : null, c2: r2 ? r2.cantidad : null, c3: r3 ? r3.cantidad : null,
       n1: r1 ? r1.nombres.join(', ') : '', n2: r2 ? r2.nombres.join(', ') : '', n3: r3 ? r3.nombres.join(', ') : '',
       f: r.cantidadFisica, df: e ? e.diferencia : 0, dv: e ? Math.round(e.diferenciaValor) : 0, aj: ajuste[r.clave] ? ajuste[r.clave].estado : '' };
@@ -805,7 +805,7 @@ function apiArticulo(token, clave) {
     .map(function (l) { return { lote: l, sap: stockLotes[l] || 0, contado: contadoLotes[l] || 0 }; });
   return {
     clave: clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, clase: g.c, area: g.ar,
-    estado: r.estado, ronda: r.ronda, cantidadSap: g.q, cantidadFisica: r.cantidadFisica, precio: g.p,
+    estado: r.estado, ronda: r.ronda, cantidadSap: sapDe_(r), cantidadFisica: r.cantidadFisica, precio: g.p,
     diferencia: e ? e.diferencia : 0, diferenciaPct: e ? e.diferenciaPct : 0, diferenciaValor: e ? e.diferenciaValor : 0,
     regla: e ? e.regla : '', tolerancia: e ? e.tolerancia : 0, lotes: lotes,
     justificacion: j ? { motivo: j.motivo + ' · ' + (motivoTexto[j.motivo] || ''), detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider,
@@ -841,8 +841,8 @@ function apiAprobaciones(token) {
   var lista = todos.filter(function (r) {
     return ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'].indexOf(r.estado) >= 0;
   }).map(function (r) {
-    var g = r.grupo, j = r.justificacion;
-    return { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, cantidadSap: g.q,
+    var g = r.grupo, j = r.justificacion || { motivo: '', detalle: '', lider: '' };
+    return { clave: r.clave, almacen: g.a, material: g.m, descripcion: g.d, umb: g.u, estadoStock: g.e, cantidadSap: sapDe_(r),
       cantidadFisica: r.cantidadFisica, diferencia: r.evaluacion.diferencia, diferenciaValor: r.evaluacion.diferenciaValor,
       motivo: j.motivo + ' ' + (motivoTexto[j.motivo] || ''), detalle: j.detalle, evidencia: j.evidencia || '', lider: j.lider,
       informe: /^INFORME DEL ANALISTA/.test(String(j.detalle)), conteos: conteosPorRonda_(x.reg, r.clave),
@@ -872,6 +872,7 @@ function apiAprobar(token, datos) {
       if (!puede_(u, r.grupo)) return;
       var validos = ['JUSTIFICADO', 'PREAPROBADO', 'APROBADO', 'RECHAZADO'];
       if (validos.indexOf(r.estado) < 0) return;
+      if (r.ajustado) return; // ya se ajustó en SAP: otra decisión duplicaría el ajuste
       var g = r.grupo;
       filas.push([nuevoId_('A'), ahora_(), g.a, g.m, r.evaluacion.diferenciaValor, u.nombre, u.areaTexto || u.area, datos.decision,
         datos.comentario || '', g.e, u.rol]);

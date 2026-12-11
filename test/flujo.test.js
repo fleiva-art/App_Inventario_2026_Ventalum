@@ -327,6 +327,16 @@ assert.throws(() => ctx.apiMarcarAjustado(an.token, [pendSap[0].id], 'abc'), /n√
 const idsArt = pendSap.filter(l => l.material === pendSap[0].material && l.almacen === pendSap[0].almacen).map(l => l.id);
 assert.strictEqual(ctx.apiMarcarAjustado(an.token, idsArt, '4901479999').marcadas, idsArt.length);
 assert.strictEqual(ctx.apiParaSap(an.token).lineas.find(l => l.id === pendSap[0].id).doc, '4901479999');
+// Ajustado en SAP: la diferencia queda congelada aunque cambie el stock SAP, y no se puede volver a decidir.
+const lAj = pendSap.filter(l => idsArt.includes(l.id));
+const kAj = ctx.claveResultado_(lAj[0].almacen, lAj[0].material, lAj[0].estadoStock || 'Libre');
+const catNuevo = JSON.parse(JSON.stringify(ctx.catalogo_()));
+catNuevo.grupos[kAj].q += 777;
+const rAj = ctx.resultadoDe_(catNuevo, ctx.cargarRegistros_(), kAj, ctx.leerConfig_(), ctx.leerExcepciones_());
+const difAj = Math.round(lAj.reduce((t, l) => t + l.difCantidad, 0) * 1e6) / 1e6;
+assert(rAj.ajustado && rAj.estado === 'APROBADO' && rAj.evaluacion.diferencia === difAj, JSON.stringify(rAj.evaluacion) + ' ' + difAj);
+assert.strictEqual(ctx.sapDe_(rAj), Math.round((rAj.cantidadFisica - difAj) * 1e6) / 1e6);
+assert.strictEqual(ctx.apiAprobar(ger.token, { claves: [kAj], decision: 'APROBADO' }).registradas, 0, 'un ajustado no se vuelve a aprobar');
 console.log('Para SAP OK:', psap.lineas.length, 'l√≠neas,', pendSap.length, 'pendientes');
 
 // Etapa 2: tabla de estado y avance en pesos
