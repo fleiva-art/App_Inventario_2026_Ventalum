@@ -151,8 +151,8 @@ function evaluarDiferencia_(p, cfg, excepcion) {
  * Estado de un artículo (almacén + material + estado de stock).
  * Un artículo puede tener varios marbetes (uno por posición y lote) y no se sabe de antemano cuántos.
  *  - Si lo contado está dentro de tolerancia: OK (se reevalúa si aparece otro marbete).
- *  - Si lo contado supera a SAP fuera de tolerancia: reconteo enseguida (más marbetes solo suman).
- *  - Si falta cantidad: queda EN CONTEO hasta que se cierre el artículo ("no hay más posiciones") o el almacén.
+ *  - Si está fuera de tolerancia (falte o sobre): queda EN CONTEO hasta que se cierre la ronda ("no hay más
+ *    posiciones", cierre automático o cierre del almacén); recién ahí pide reconteo o justificación.
  * conteos: [{ronda, cantidad, fecha}] sin anulados. cierres: {ronda: true}.
  * justificaciones / decisiones: listas con {fecha (ms)}; decisiones con {decision}.
  */
@@ -189,7 +189,9 @@ function derivarResultado_(grupo, conteos, cierres, justificaciones, decisiones,
     cantidadSap: grupo.cantidad, cantidadFisica: r.cantidadFisica, precio: grupo.precio, clase: grupo.clase, umb: grupo.umb
   }, cfg, excepcion);
   if (e.dentro) { r.estado = 'OK'; return r; }
-  if (!r.completo && r.cantidadFisica < num_(grupo.cantidad)) {
+  // La ronda sigue abierta hasta que alguien la cierra ("No hay más posiciones" o cierre automático), aunque ya haya
+  // sobrante: si se pasara a RECONTAR antes, el cierre y los marbetes siguientes se grabarían en la ronda siguiente.
+  if (!r.completo) {
     r.estado = ronda > 1 ? 'EN RECONTEO' : 'EN CONTEO';
     return r;
   }

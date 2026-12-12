@@ -176,7 +176,20 @@ assert(despues.includes('APROBADO'));
 ctx.menuGenerarAjuste();
 console.log(alertas.pop());
 // Aprobar todo lo justificado para tener más líneas
-ctx.apiUrgente(an.token).recontar.slice(0, 15).forEach(x => ctx.apiCerrarArticulo(an.token, x.clave));
+const aRecontar = ctx.apiUrgente(an.token).recontar.slice(0, 15);
+// Un reconteo no se puede terminar vacío si la ronda anterior encontró stock: hay que cargar "No hay" (marbete en 0).
+const conStock = aRecontar.filter(x => (ctx.cargarRegistros_().porClave[x.clave] || []).some(c => c.ronda === 1 && c.cantidad > 0));
+assert(conStock.length > 0, 'hay reconteos con stock en la ronda 1');
+assert.throws(() => ctx.apiCerrarArticulo(an.token, conStock[0].clave), /no tiene ningún marbete/, 'no se cierra un reconteo vacío');
+let nNoHay = 0;
+aRecontar.forEach(x => {
+  const p = x.clave.split('|');
+  const lote = (ctx.grupoDe_(ctx.catalogo_(), x.clave).l || [])[0] || '';
+  const rr = ctx.apiRegistrar(an.token, [{ numero: '1098-9' + String(++nNoHay).padStart(3, '0'), almacen: p[0], material: p[1], lote: lote,
+    estado: p[2], cantidad: 0, origen: 'NO_HAY', pedido: 'P', posicion: '1' }]);
+  assert(rr[0].ok, 'No hay en el reconteo: ' + rr[0].error);
+  ctx.apiCerrarArticulo(an.token, x.clave);
+});
 const pend = ctx.apiUrgente(an.token).justificar.map(x => x.clave);
 assert(pend.length > 5, 'reconteos cerrados en 0 pasan a justificar');
 pend.forEach(k => ctx.apiJustificar(an.token, { clave: k, motivo: 'M01', detalle: 'Error de conteo en prueba' }));

@@ -59,9 +59,10 @@ Con la suma de los marbetes de la ronda actual:
 | Situación | Resultado |
 |---|---|
 | Dentro de tolerancia | OK (se reevalúa si aparece otro marbete) |
-| Sobrante fuera de tolerancia | Recontar enseguida |
-| Faltante fuera de tolerancia | En conteo hasta "No hay más posiciones" o el cierre del almacén; después, recontar |
+| Fuera de tolerancia (sobrante o faltante) | En conteo hasta "No hay más posiciones", el cierre automático o el cierre del almacén; después, recontar |
 | Fuera de tolerancia en el reconteo | Justificar (líder, jefe o analista) → aprobar o rechazar (gerente) |
+
+Un reconteo no se puede terminar sin marbetes si la ronda anterior encontró stock: si no hay nada, se carga "No hay" en cada lote (marbete en 0).
 
 Tolerancia: % por clase ABC (más un adicional para KG, L, M, M2), monto mínimo y monto que siempre pide reconteo. Todo en Config, con excepciones por artículo.
 

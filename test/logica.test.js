@@ -50,7 +50,11 @@ const d = (conteos, cierres, j, dec) => L.derivarResultado_(g, conteos, cierres,
 assert.strictEqual(d([], {}).estado, 'PENDIENTE');
 assert.strictEqual(d([{ ronda: 1, cantidad: 60 }], {}).estado, 'EN CONTEO', 'faltante sin cerrar espera más posiciones');
 assert.strictEqual(d([{ ronda: 1, cantidad: 60 }, { ronda: 1, cantidad: 40 }], {}).estado, 'OK', 'dos posiciones suman lo de SAP');
-assert.strictEqual(d([{ ronda: 1, cantidad: 130 }], {}).estado, 'RECONTAR', 'sobrante pide reconteo enseguida');
+assert.strictEqual(d([{ ronda: 1, cantidad: 130 }], {}).estado, 'EN CONTEO', 'sobrante: la ronda sigue abierta hasta el cierre');
+let rs = d([{ ronda: 1, cantidad: 130 }], {});
+assert.strictEqual(L.rondaParaContar_(rs), 1, 'otra posición del sobrante sigue en la ronda 1');
+rs = d([{ ronda: 1, cantidad: 130 }], { 1: true });
+assert.strictEqual(rs.estado, 'RECONTAR', 'sobrante cerrado pide reconteo'); assert.strictEqual(L.rondaParaContar_(rs), 2);
 let r = d([{ ronda: 1, cantidad: 60 }], { 1: true });
 assert.strictEqual(r.estado, 'RECONTAR'); assert.strictEqual(L.rondaParaContar_(r), 2);
 assert.strictEqual(d([], { 1: true }).estado, 'RECONTAR', 'cerrado sin contar = 0');

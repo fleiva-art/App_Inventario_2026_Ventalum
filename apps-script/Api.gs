@@ -455,6 +455,16 @@ function apiCerrarArticulo(token, clave, modo) {
     if (!abierto) throw new Error('El artículo ya está en revisión (' + r.estado + ').');
     var sinConteo = r.estado === 'PENDIENTE' || r.estado === 'RECONTAR';
     if (sinConteo && !tienePermiso_(x.u, 'cerrar', x.cfg)) throw new Error('Solo el líder puede cerrar un artículo sin contar.');
+    // Un reconteo no se cierra vacío si la ronda anterior encontró stock: quedaría en 0 sin que nadie lo haya contado.
+    // Si de verdad no hay nada, se carga "No hay" en cada lote (marbete en 0).
+    var rondaCierre = rondaParaContar_(r);
+    if (rondaCierre > 1) {
+      var marbetesRonda = (x.reg.porClave[clave] || []).filter(function (c) { return c.ronda === rondaCierre; });
+      var antes = (x.reg.porClave[clave] || []).reduce(function (s, c) { return c.ronda === rondaCierre - 1 ? s + num_(c.cantidad) : s; }, 0);
+      if (!marbetesRonda.length && antes > 0) {
+        throw new Error('El reconteo (ronda ' + rondaCierre + ') no tiene ningún marbete. Contá el artículo o cargá "No hay" en cada lote antes de terminar.');
+      }
+    }
     var nuevo = registrarCierre_(x, r, 'ARTICULO');
     actualizarResultados_([nuevo]);
     return { clave: clave, estado: nuevo.estado, mensaje: MENSAJES[nuevo.estado] || nuevo.estado, st: estadoParaCelular_(x, nuevo) };
